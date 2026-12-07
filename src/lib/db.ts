@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { hashPassword } from "./password";
+import { depositFor } from "./payments";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DB_PATH = process.env.DATABASE_PATH ?? path.join(DATA_DIR, "bookmyvenue.db");
@@ -344,7 +345,18 @@ function seed(db: Database.Database) {
     INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, status, note)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insertBooking.run(venueIds.get("skyline-rooftop"), renter, daysFromNow(9), "evening", 60, 18500, "confirmed", "Team offsite — vegetarian dinner for 60.");
+  const skylineBooking = Number(
+    insertBooking.run(
+      venueIds.get("skyline-rooftop"),
+      renter,
+      daysFromNow(9),
+      "evening",
+      60,
+      18500,
+      "confirmed",
+      "Team offsite — vegetarian dinner for 60.",
+    ).lastInsertRowid,
+  );
   insertBooking.run(venueIds.get("the-amber-banquet"), renter, daysFromNow(21), "afternoon", 220, 42000, "pending", "Engagement ceremony, need 30 mins early access for decorators.");
 
   const insertReview = db.prepare(
@@ -353,6 +365,14 @@ function seed(db: Database.Database) {
   insertReview.run(venueIds.get("the-amber-banquet"), renter, 5, "Spotless hall, and the event manager handled our decor vendors without a fuss.");
   insertReview.run(venueIds.get("skyline-rooftop"), renter, 4, "The skyline at sunset is the whole show. Sound carried well, lift access is a bit slow.");
   insertReview.run(venueIds.get("the-reading-room-cafe"), renter, 5, "We booked the evening slot for a book club of 30. Quiet, warm, and the coffee kept coming.");
+
+  // The seeded confirmed booking already has its 25% deposit settled, so the demo
+  // dashboard and owner studio start with a realistic payment record.
+  db.prepare(
+    `INSERT INTO payments (booking_id, provider, reference, amount, status, paid_at)
+     VALUES (?, 'demo', 'demo_seed_skyline', ?, 'paid', datetime('now'))`,
+  ).run(skylineBooking, depositFor(18500));
+  db.prepare("UPDATE bookings SET payment_status = 'paid' WHERE id = ?").run(skylineBooking);
 }
 
 export function getDb(): Database.Database {
