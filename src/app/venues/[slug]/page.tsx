@@ -6,6 +6,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { SLOTS } from "@/lib/db";
 import { formatDate, formatPrice, formatShortDate, initials, slotTime } from "@/lib/format";
 import { getBookedSlots, getReviews, getVenueBySlug } from "@/lib/queries";
+import { canViewVenue } from "@/lib/rules";
 
 export const dynamic = "force-dynamic";
 
@@ -39,12 +40,11 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
   const { slug } = await params;
   const query = await searchParams;
   const venue = getVenueBySlug(slug);
-  if (!venue) notFound();
-
   const user = await getCurrentUser();
+  if (!venue || !canViewVenue(venue, user)) notFound();
+
   const isOwner = user?.role === "owner" && user.id === venue.owner_id;
   const isAdmin = user?.role === "admin";
-  if (venue.status !== "approved" && !isOwner && !isAdmin) notFound();
 
   const today = new Date().toISOString().slice(0, 10);
   const booked = getBookedSlots(venue.id, today);

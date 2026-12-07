@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { emailTaken, validateRegistration } from "../src/lib/rules";
+import { hashPassword, verifyPassword } from "../src/lib/password";
+import { createFixture } from "./support/fixture";
+
+const VALID = { name: "Riya Nair", email: "riya.nair@example.com", password: "Password123!" };
+
+describe("registration validation", () => {
+  it("accepts a complete signup", () => {
+    assert.equal(validateRegistration(VALID).ok, true);
+  });
+
+  it("requires a real name", () => {
+    const result = validateRegistration({ ...VALID, name: "A" });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.message, "Enter your full name.");
+  });
+
+  it("requires a valid email address", () => {
+    for (const email of ["", "riya", "riya@", "riya@example", "riya @example.com"]) {
+      const result = validateRegistration({ ...VALID, email });
+      assert.equal(result.ok, false, `email=${JSON.stringify(email)} should be rejected`);
+      if (!result.ok) assert.equal(result.message, "Enter a valid email address.");
+    }
+  });
+
+  it("requires at least 8 characters of password", () => {
+    const result = validateRegistration({ ...VALID, password: "short" });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.message, "Password must be at least 8 characters.");
+  });
+});
+
+describe("duplicate accounts", () => {
+  it("spots an existing email regardless of case or padding", () => {
+    const fixture = createFixture();
+    try {
+      assert.equal(emailTaken(fixture.db, "riya@test.local"), true);
+      assert.equal(emailTaken(fixture.db, "  RIYA@Test.Local "), true);
+      assert.equal(emailTaken(fixture.db, "nobody@test.local"), false);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("relies on the unique index as the final guard", () => {
+    const fixture = createFixture();
+    try {
+      const insert = fixture.db.prepare(
+        "INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'renter')",
+      );
+      assert.throws(
+        () => insert.run("Impostor", "RIYA@test.local", hashPassword("Password123!")),
+        /UNIQUE constraint failed/,
+      );
+    } finally {
+      fixture.close();
+    }
+  });
+});
+
+describe("passwords", () => {
+  it("verifies the stored scrypt hash and nothing else", () => {
+    const stored = hashPassword("Password123!");
+    assert.equal(verifyPassword("Password123!", stored), true);
+    assert.equal(verifyPassword("password123!", stored), false);
+    assert.equal(verifyPassword("Password123!", "not-a-hash"), false);
+  });
+});

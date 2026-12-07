@@ -6,9 +6,17 @@ import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { authenticate, createSession, destroySession, getCurrentUser, homeFor, type Role } from "@/lib/auth";
-import { AMENITIES, getDb, SLOTS, VENUE_TYPES } from "@/lib/db";
+import { AMENITIES, getDb, VENUE_TYPES } from "@/lib/db";
 import { hashPassword } from "@/lib/password";
 import { getVenueById } from "@/lib/queries";
+import {
+  cancelBooking,
+  createBookingRequest,
+  emailTaken,
+  respondToBooking,
+  validateBookingRequest,
+  validateRegistration,
+} from "@/lib/rules";
 
 function text(form: FormData, key: string): string {
   const value = form.get(key);
@@ -18,10 +26,6 @@ function text(form: FormData, key: string): string {
 function fail(path: string, message: string): never {
   const separator = path.includes("?") ? "&" : "?";
   redirect(`${path}${separator}error=${encodeURIComponent(message)}`);
-}
-
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 function slugify(value: string): string {
@@ -38,13 +42,13 @@ export async function registerAction(form: FormData) {
   const password = text(form, "password");
   const role = text(form, "role") === "owner" ? "owner" : "renter";
 
-  if (name.length < 2) fail("/register", "Enter your full name.");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail("/register", "Enter a valid email address.");
-  if (password.length < 8) fail("/register", "Password must be at least 8 characters.");
+  const validation = validateRegistration({ name, email, password });
+  if (!validation.ok) fail("/register", validation.message);
 
   const db = getDb();
-  const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email);
-  if (existing) fail("/register", "An account with that email already exists. Try signing in.");
+  if (emailTaken(db, email)) {
+    fail("/register", "An account with that email already exists. Try signing in.");
+  }
 
   const result = db
     .prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)")
@@ -84,33 +88,20 @@ export async function createBookingAction(form: FormData) {
   const slot = text(form, "slot");
   const guests = Number(text(form, "guests"));
 
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today()) {
-    fail(`/venues/${slug}`, "Choose today or a future date.");
-  }
-  if (!SLOTS.some((option) => option.id === slot)) {
-    fail(`/venues/${slug}`, "Choose a valid time slot.");
-  }
-  if (!Number.isFinite(guests) || guests < 1 || guests > venue.capacity) {
-    fail(`/venues/${slug}`, `Guest count must be between 1 and ${venue.capacity}.`);
-  }
+  const validation = validateBookingRequest({ date, slot, guests }, venue);
+  if (!validation.ok) fail(`/venues/${slug}`, validation.message);
 
   const db = getDb();
-  const clash = db
-    .prepare(
-      `SELECT id FROM bookings
-       WHERE venue_id = ? AND date = ? AND slot = ? AND status IN ('pending', 'confirmed')`,
-    )
-    .get(venue.id, date, slot);
-  if (clash) fail(`/venues/${slug}?date=${date}`, "That slot was just taken. Please pick another one.");
-
-  try {
-    db.prepare(
-      `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, status, note)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    ).run(venue.id, user.id, date, slot, guests, venue.price, text(form, "note").slice(0, 500));
-  } catch {
-    fail(`/venues/${slug}?date=${date}`, "That slot was just taken. Please pick another one.");
-  }
+  const created = createBookingRequest(db, {
+    venueId: venue.id,
+    renterId: user.id,
+    date,
+    slot,
+    guests,
+    total: venue.price,
+    note: text(form, "note"),
+  });
+  if (!created.ok) fail(`/venues/${slug}?date=${date}`, created.message);
 
   revalidatePath("/dashboard");
   revalidatePath("/owner");
@@ -122,17 +113,9 @@ export async function cancelBookingAction(form: FormData) {
   if (!user) redirect("/login");
 
   const bookingId = Number(text(form, "bookingId"));
-  const db = getDb();
-  const booking = db
-    .prepare("SELECT id, renter_id, status FROM bookings WHERE id = ?")
-    .get(bookingId) as { id: number; renter_id: number; status: string } | undefined;
+  const result = cancelBooking(getDb(), bookingId, user.id);
+  if (!result.ok) fail("/dashboard", result.message);
 
-  if (!booking || booking.renter_id !== user.id) fail("/dashboard", "That booking was not found.");
-  if (booking.status !== "pending" && booking.status !== "confirmed") {
-    fail("/dashboard", "Only pending or confirmed bookings can be cancelled.");
-  }
-
-  db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(bookingId);
   revalidatePath("/dashboard");
   revalidatePath("/owner");
   redirect("/dashboard?cancelled=1");
@@ -143,21 +126,11 @@ export async function respondToBookingAction(form: FormData) {
   if (!user || user.role !== "owner") redirect("/login");
 
   const bookingId = Number(text(form, "bookingId"));
-  const decision = text(form, "decision") === "accept" ? "confirmed" : "declined";
+  const decision = text(form, "decision") === "accept" ? "accept" : "decline";
 
-  const db = getDb();
-  const row = db
-    .prepare(
-      `SELECT b.id, b.status FROM bookings b
-       JOIN venues v ON v.id = b.venue_id
-       WHERE b.id = ? AND v.owner_id = ?`,
-    )
-    .get(bookingId, user.id) as { id: number; status: string } | undefined;
+  const result = respondToBooking(getDb(), bookingId, user.id, decision);
+  if (!result.ok) fail("/owner", result.message);
 
-  if (!row) fail("/owner", "That booking was not found.");
-  if (row.status !== "pending") fail("/owner", "Only pending requests can be answered.");
-
-  db.prepare("UPDATE bookings SET status = ? WHERE id = ?").run(decision, bookingId);
   revalidatePath("/owner");
   revalidatePath("/dashboard");
   redirect("/owner?answered=1");
