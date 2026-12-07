@@ -3,7 +3,7 @@ import { cancelBookingAction } from "@/app/actions";
 import StatusBadge from "@/components/StatusBadge";
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatPrice, slotLabel } from "@/lib/format";
-import { getRenterBookings, type Booking } from "@/lib/queries";
+import { getRenterBookings, groupBookings, type BookingGroup } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
@@ -15,23 +15,28 @@ function one(value: string | string[] | undefined): string {
   return (Array.isArray(value) ? value[0] : value)?.trim() ?? "";
 }
 
-function depositLabel(booking: Booking): string {
-  if (!booking.deposit) return "—";
-  if (booking.payment_status === "paid") return `Deposit paid ${formatPrice(booking.deposit)}`;
-  if (booking.payment_status === "authorised") return `Deposit due ${formatPrice(booking.deposit)}`;
-  if (booking.payment_status === "refunded") return `Deposit refunded ${formatPrice(booking.deposit)}`;
+function depositLabel(group: BookingGroup): string {
+  if (!group.deposit) return "—";
+  if (group.payment_status === "paid") return `Deposit paid ${formatPrice(group.deposit)}`;
+  if (group.payment_status === "authorised") return `Deposit due ${formatPrice(group.deposit)}`;
+  if (group.payment_status === "refunded") return `Deposit refunded ${formatPrice(group.deposit)}`;
   return "—";
+}
+
+/** "Morning · 9:00 – 13:00 + Evening · 19:00 – 23:00" */
+function slotsLabel(group: BookingGroup): string {
+  return group.slots.map(slotLabel).join(" + ");
 }
 
 export default async function DashboardPage({ searchParams }: Props) {
   const user = await requireUser(undefined, "/dashboard");
   const query = await searchParams;
-  const bookings = getRenterBookings(user.id);
+  const groups = groupBookings(getRenterBookings(user.id));
 
-  const upcoming = bookings.filter((booking) => booking.status === "pending" || booking.status === "confirmed");
-  const spent = bookings
-    .filter((booking) => booking.status === "confirmed")
-    .reduce((total, booking) => total + booking.total, 0);
+  const upcoming = groups.filter((group) => group.status === "pending" || group.status === "confirmed");
+  const spent = groups
+    .filter((group) => group.status === "confirmed")
+    .reduce((total, group) => total + group.total, 0);
 
   return (
     <div className="wrap section">
@@ -58,11 +63,11 @@ export default async function DashboardPage({ searchParams }: Props) {
         </div>
         <div className="stat">
           <div className="stat__label">Total requests</div>
-          <div className="stat__value">{bookings.length}</div>
+          <div className="stat__value">{groups.length}</div>
         </div>
       </div>
 
-      {bookings.length === 0 ? (
+      {groups.length === 0 ? (
         <div className="empty">
           <h3>No bookings yet</h3>
           <p>Find a space that fits your guest count and send your first request.</p>
@@ -78,7 +83,7 @@ export default async function DashboardPage({ searchParams }: Props) {
                 <tr>
                   <th>Venue</th>
                   <th>Date</th>
-                  <th>Slot</th>
+                  <th>Slots</th>
                   <th>Guests</th>
                   <th>Total</th>
                   <th>Deposit</th>
@@ -87,32 +92,32 @@ export default async function DashboardPage({ searchParams }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {bookings.map((booking) => (
-                  <tr key={booking.id}>
+                {groups.map((group) => (
+                  <tr key={group.id}>
                     <td>
                       <div className="row" style={{ gap: "0.65rem", flexWrap: "nowrap" }}>
                         {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img className="thumb" src={booking.venue_image} alt="" />
+                        <img className="thumb" src={group.venue_image} alt="" />
                         <div>
-                          <Link href={`/venues/${booking.venue_slug}`} style={{ fontWeight: 600 }}>
-                            {booking.venue_name}
+                          <Link href={`/venues/${group.venue_slug}`} style={{ fontWeight: 600 }}>
+                            {group.venue_name}
                           </Link>
-                          <div className="small muted">{booking.venue_city}</div>
+                          <div className="small muted">{group.venue_city}</div>
                         </div>
                       </div>
                     </td>
-                    <td className="nowrap">{formatDate(booking.date)}</td>
-                    <td className="nowrap small">{slotLabel(booking.slot)}</td>
-                    <td>{booking.guests}</td>
-                    <td className="nowrap">{formatPrice(booking.total)}</td>
-                    <td className="nowrap small">{depositLabel(booking)}</td>
+                    <td className="nowrap">{formatDate(group.date)}</td>
+                    <td className="small">{slotsLabel(group)}</td>
+                    <td>{group.guests}</td>
+                    <td className="nowrap">{formatPrice(group.total)}</td>
+                    <td className="nowrap small">{depositLabel(group)}</td>
                     <td>
-                      <StatusBadge status={booking.status} />
+                      <StatusBadge status={group.status} />
                     </td>
                     <td>
-                      {(booking.status === "pending" || booking.status === "confirmed") && (
+                      {(group.status === "pending" || group.status === "confirmed") && (
                         <form action={cancelBookingAction}>
-                          <input type="hidden" name="bookingId" value={booking.id} />
+                          <input type="hidden" name="bookingId" value={group.bookings[0].id} />
                           <button type="submit" className="button button--danger button--small">
                             Cancel
                           </button>
@@ -127,15 +132,15 @@ export default async function DashboardPage({ searchParams }: Props) {
         </div>
       )}
 
-      {bookings.some((booking) => booking.note) && (
+      {groups.some((group) => group.note) && (
         <div className="panel" style={{ marginTop: "1.5rem" }}>
           <h3>Notes you sent</h3>
           <ul className="small muted" style={{ margin: 0 }}>
-            {bookings
-              .filter((booking) => booking.note)
-              .map((booking) => (
-                <li key={booking.id}>
-                  <strong>{booking.venue_name}:</strong> {booking.note}
+            {groups
+              .filter((group) => group.note)
+              .map((group) => (
+                <li key={group.id}>
+                  <strong>{group.venue_name}:</strong> {group.note}
                 </li>
               ))}
           </ul>

@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { hashPassword } from "./password";
@@ -70,6 +71,8 @@ export function applySchema(db: Database.Database) {
       price_per_slot INTEGER NOT NULL,
       amenities TEXT NOT NULL DEFAULT '[]',
       image TEXT NOT NULL,
+      latitude REAL,
+      longitude REAL,
       status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'approved', 'rejected')),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -83,6 +86,8 @@ export function applySchema(db: Database.Database) {
       slot TEXT NOT NULL,
       guests INTEGER NOT NULL,
       total INTEGER NOT NULL,
+      -- Rows created by one request (one or more slots on the same date) share a group.
+      group_id TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'confirmed', 'declined', 'cancelled')),
       payment_status TEXT NOT NULL DEFAULT 'unpaid'
@@ -117,6 +122,21 @@ export function applySchema(db: Database.Database) {
 
     CREATE INDEX IF NOT EXISTS payments_booking ON payments (booking_id);
 
+    -- Exactly-once booking API: the caller's Idempotency-Key and a hash of the body
+    -- decide between a replay and a conflicting reuse of the same key.
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+      key TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL,
+      request_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'processing'
+        CHECK (status IN ('processing', 'completed')),
+      status_code INTEGER NOT NULL DEFAULT 201,
+      response TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (key, user_id)
+    );
+
     CREATE TABLE IF NOT EXISTS reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
@@ -135,6 +155,15 @@ export function applySchema(db: Database.Database) {
     "payment_status",
     "TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'authorised', 'paid', 'refunded'))",
   );
+
+  // Multi-slot bookings group their rows; older rows become single-row groups.
+  ensureColumn(db, "bookings", "group_id", "TEXT NOT NULL DEFAULT ''");
+  db.exec("UPDATE bookings SET group_id = 'legacy-' || id WHERE group_id = ''");
+  db.exec("CREATE INDEX IF NOT EXISTS bookings_group ON bookings (group_id)");
+
+  // Location data is optional so existing listings keep working without it.
+  ensureColumn(db, "venues", "latitude", "REAL");
+  ensureColumn(db, "venues", "longitude", "REAL");
 }
 
 function ensureColumn(db: Database.Database, table: string, column: string, definition: string) {
@@ -290,6 +319,21 @@ const SEED_VENUES: SeedVenue[] = [
   },
 ];
 
+/**
+ * Real coordinates for the demo listings, so maps and distance search work on a
+ * fresh database without calling a geocoder.
+ */
+const SEED_COORDINATES: Record<string, { latitude: number; longitude: number }> = {
+  "the-amber-banquet": { latitude: 12.9719, longitude: 77.6412 },
+  "skyline-rooftop": { latitude: 18.9986, longitude: 72.8258 },
+  "studio-nine": { latitude: 18.5362, longitude: 73.894 },
+  "the-reading-room-cafe": { latitude: 12.925, longitude: 77.5938 },
+  "sunrise-community-hall": { latitude: 17.4399, longitude: 78.4983 },
+  "palm-grove-lawns": { latitude: 12.9165, longitude: 80.253 },
+  "lakeside-pavilion": { latitude: 24.572, longitude: 73.679 },
+  "the-makers-loft": { latitude: 12.9121, longitude: 77.6446 },
+};
+
 function daysFromNow(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -316,13 +360,14 @@ function seed(db: Database.Database) {
 
   const insertVenue = db.prepare(`
     INSERT INTO venues (owner_id, slug, name, tagline, description, type, city, address,
-                        capacity, price_per_slot, amenities, image, status)
+                        capacity, price_per_slot, amenities, image, latitude, longitude, status)
     VALUES (@owner_id, @slug, @name, @tagline, @description, @type, @city, @address,
-            @capacity, @price, @amenities, @image, @status)
+            @capacity, @price, @amenities, @image, @latitude, @longitude, @status)
   `);
 
   const venueIds = new Map<string, number>();
   for (const venue of SEED_VENUES) {
+    const coordinates = SEED_COORDINATES[venue.slug];
     const { lastInsertRowid } = insertVenue.run({
       owner_id: owners[venue.owner],
       slug: venue.slug,
@@ -336,14 +381,16 @@ function seed(db: Database.Database) {
       price: venue.price,
       amenities: JSON.stringify(venue.amenities),
       image: venue.image,
+      latitude: coordinates?.latitude ?? null,
+      longitude: coordinates?.longitude ?? null,
       status: venue.status,
     });
     venueIds.set(venue.slug, Number(lastInsertRowid));
   }
 
   const insertBooking = db.prepare(`
-    INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, status, note)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const skylineBooking = Number(
     insertBooking.run(
@@ -353,11 +400,22 @@ function seed(db: Database.Database) {
       "evening",
       60,
       18500,
+      randomUUID(),
       "confirmed",
       "Team offsite — vegetarian dinner for 60.",
     ).lastInsertRowid,
   );
-  insertBooking.run(venueIds.get("the-amber-banquet"), renter, daysFromNow(21), "afternoon", 220, 42000, "pending", "Engagement ceremony, need 30 mins early access for decorators.");
+  insertBooking.run(
+    venueIds.get("the-amber-banquet"),
+    renter,
+    daysFromNow(21),
+    "afternoon",
+    220,
+    42000,
+    randomUUID(),
+    "pending",
+    "Engagement ceremony, need 30 mins early access for decorators.",
+  );
 
   const insertReview = db.prepare(
     "INSERT INTO reviews (venue_id, user_id, rating, comment) VALUES (?, ?, ?, ?)",
@@ -375,6 +433,16 @@ function seed(db: Database.Database) {
   db.prepare("UPDATE bookings SET payment_status = 'paid' WHERE id = ?").run(skylineBooking);
 }
 
+/** Fills in the demo coordinates on databases seeded before maps shipped. */
+function backfillCoordinates(db: Database.Database) {
+  const update = db.prepare(
+    "UPDATE venues SET latitude = ?, longitude = ? WHERE slug = ? AND (latitude IS NULL OR longitude IS NULL)",
+  );
+  for (const [slug, point] of Object.entries(SEED_COORDINATES)) {
+    update.run(point.latitude, point.longitude, slug);
+  }
+}
+
 export function getDb(): Database.Database {
   if (globalThis.__bmvDb) return globalThis.__bmvDb;
 
@@ -382,6 +450,7 @@ export function getDb(): Database.Database {
   const db = new Database(DB_PATH);
   applySchema(db);
   seed(db);
+  backfillCoordinates(db);
 
   globalThis.__bmvDb = db;
   return db;

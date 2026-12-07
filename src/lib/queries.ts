@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { getDb } from "./db";
+import { getDb, SLOTS } from "./db";
 
 export type Venue = {
   id: number;
@@ -16,6 +16,8 @@ export type Venue = {
   price: number;
   amenities: string[];
   image: string;
+  latitude: number | null;
+  longitude: number | null;
   status: "pending" | "approved" | "rejected";
   rating: number | null;
   review_count: number;
@@ -134,14 +136,96 @@ export type Booking = {
   venue_price: number;
   renter_name?: string;
   renter_email?: string;
+  /** Rows created by one request share this id; legacy rows have their own. */
+  group_id: string;
   /** 25% deposit record, if one was opened when the booking was confirmed. */
   payment_status: "unpaid" | "authorised" | "paid" | "refunded";
   deposit: number | null;
   payment_reference: string | null;
 };
 
-export function getRenterBookings(userId: number): Booking[] {
-  return getDb()
+/** One booking request, which may hold several slots on the same date. */
+export type BookingGroup = {
+  id: string;
+  date: string;
+  slots: string[];
+  guests: number;
+  total: number;
+  status: Booking["status"];
+  payment_status: Booking["payment_status"];
+  deposit: number;
+  note: string;
+  created_at: string;
+  venue_id: number;
+  venue_name: string;
+  venue_slug: string;
+  venue_image: string;
+  venue_city: string;
+  renter_name?: string;
+  renter_email?: string;
+  bookings: Booking[];
+};
+
+const SLOT_ORDER = new Map<string, number>(SLOTS.map((slot, index) => [slot.id, index]));
+
+/** Folds per-slot rows back into the request the guest actually made. */
+export function groupBookings(bookings: Booking[]): BookingGroup[] {
+  const groups = new Map<string, Booking[]>();
+
+  for (const booking of bookings) {
+    const id = booking.group_id || `single-${booking.id}`;
+    const rows = groups.get(id) ?? [];
+    rows.push(booking);
+    groups.set(id, rows);
+  }
+
+  return [...groups.entries()].map(([id, rows]) => {
+    const ordered = [...rows].sort(
+      (a, b) => (SLOT_ORDER.get(a.slot) ?? 99) - (SLOT_ORDER.get(b.slot) ?? 99),
+    );
+    const first = ordered[0];
+    const allSame = (pick: (row: Booking) => string) => rows.every((row) => pick(row) === pick(first));
+
+    const status = allSame((row) => row.status)
+      ? first.status
+      : rows.some((row) => row.status === "confirmed")
+        ? "confirmed"
+        : first.status;
+
+    const deposits = rows.filter((row) => row.payment_status === "paid" || row.payment_status === "authorised");
+    const paymentStatus = deposits.some((row) => row.payment_status === "authorised")
+      ? "authorised"
+      : deposits.some((row) => row.payment_status === "paid")
+        ? "paid"
+        : rows.some((row) => row.payment_status === "refunded")
+          ? "refunded"
+          : "unpaid";
+
+    return {
+      id,
+      date: first.date,
+      slots: ordered.map((row) => row.slot),
+      guests: Math.max(...rows.map((row) => row.guests)),
+      total: rows.reduce((sum, row) => sum + row.total, 0),
+      status,
+      payment_status: paymentStatus,
+      deposit: rows.reduce((sum, row) => sum + (row.deposit ?? 0), 0),
+      note: first.note,
+      created_at: first.created_at,
+      venue_id: first.venue_id,
+      venue_name: first.venue_name,
+      venue_slug: first.venue_slug,
+      venue_image: first.venue_image,
+      venue_city: first.venue_city,
+      renter_name: first.renter_name,
+      renter_email: first.renter_email,
+      bookings: ordered,
+    };
+  });
+};
+
+export function getRenterBookings(userId: number, database?: Database.Database): Booking[] {
+  return (database ?? getDb())
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
               v.city AS venue_city, v.price_per_slot AS venue_price,
@@ -163,8 +247,8 @@ export function getOwnerVenues(ownerId: number): Venue[] {
   return rows.map(toVenue);
 }
 
-export function getOwnerBookings(ownerId: number): Booking[] {
-  return getDb()
+export function getOwnerBookings(ownerId: number, database?: Database.Database): Booking[] {
+  return (database ?? getDb())
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
               v.city AS venue_city, v.price_per_slot AS venue_price,
