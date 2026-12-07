@@ -175,16 +175,62 @@ Slots are fixed blocks: **Morning 9:00–13:00**, **Afternoon 14:00–18:00**, *
 The app is a single Next.js server with a local SQLite file, so it needs a host with a persistent
 filesystem (a VM, a Docker host, Fly.io with a volume, or a self-managed box).
 
-For a serverless platform, the two swaps are:
+For a serverless platform the remaining swap is the database: replace `src/lib/db.ts` with a
+Postgres client (the SQL in `queries.ts` is deliberately conservative; the only SQLite-specific
+pieces are the partial unique index and `datetime('now')`).
 
-1. **Database** — replace `src/lib/db.ts` with a Postgres client (the SQL in `queries.ts` is
-   deliberately conservative; the only SQLite-specific pieces are the partial unique index and
-   `datetime('now')`).
-2. **Uploads** — `createVenueAction` currently writes cover photos to `public/uploads`. On a
-   serverless host, push them to object storage instead.
+### Cover-photo uploads
+
+Uploads go straight to any S3-compatible bucket (AWS S3, Cloudflare R2, Backblaze B2, MinIO) with
+a signed `PUT` — nothing is written to the local filesystem, so the app is safe to run on a
+read-only `public/`.
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `S3_BUCKET` | to enable uploads | Bucket that holds the photos |
+| `S3_ACCESS_KEY_ID` | to enable uploads | Key with `PutObject` on that bucket |
+| `S3_SECRET_ACCESS_KEY` | to enable uploads | Matching secret |
+| `S3_REGION` | no | Defaults to `ap-south-1` |
+| `S3_ENDPOINT` | no | Set for R2/B2/MinIO; uses path-style URLs |
+| `S3_PUBLIC_BASE_URL` | no | CDN or custom domain for reading the objects |
+
+Without those variables the app still runs: owners can publish a listing and it falls back to the
+bundled gallery photo, and trying to attach a photo explains that storage is not configured instead
+of silently dropping it. Uploads are validated as JPEG, PNG or WebP up to 4 MB before signing.
+
+The bucket (or CDN in front of it) must serve objects publicly; the app stores only the resulting
+URL in `venues.image`.
 
 Set `SESSION_SECRET` in the environment before running in production; the built-in fallback is for
 local development only.
+
+### Deposits and payment webhooks
+
+The Phase 2 deposit slice is on by default and needs no keys: confirming a booking opens a 25%
+deposit on the platform fee of 0% and, with the built-in `demo` provider, captures it immediately.
+Cancelling a confirmed booking refunds it. Set `PAYMENTS_ENABLED=false` to go back to the plain
+Phase 1 flow — the seeded demo keeps working either way.
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `PAYMENTS_ENABLED` | no | Set to `false` to disable deposits entirely |
+| `PAYMENT_PROVIDER` | no | Defaults to `demo`; a real provider leaves the deposit `authorised` until its webhook lands |
+| `PAYMENT_WEBHOOK_SECRET` | for webhooks | Shared secret for `POST /api/payments/webhook` |
+
+A PSP drives the same records by calling `POST /api/payments/webhook` with
+`X-Payment-Signature: <hmac-sha256 hex of the raw body>`:
+
+```json
+{ "type": "payment.succeeded", "reference": "demo_..." }
+```
+
+`payment.succeeded` captures an authorised deposit and `payment.refunded` refunds it. Deliveries are
+idempotent — replaying an event returns `{ "received": true, "duplicate": true }` and changes
+nothing. Requests without a configured secret return `503`; a bad or missing signature returns
+`401`.
+
+Owner payouts are recorded (`payoutFor` in `src/lib/payments.ts`, full amount minus the 0% platform
+fee) but the transfer itself still needs a PSP account with payouts enabled.
 
 ---
 
@@ -199,13 +245,16 @@ local development only.
 - [x] Booking request → owner accept/decline
 - [x] Reviews and ratings
 - [x] Owner and moderator dashboards
+- [x] Deposits on confirmed bookings, refunded on cancellation
+- [x] Cover-photo uploads to S3-compatible object storage
+- [x] Deposit collection, refunds and signed, idempotent payment webhooks
 - [x] Rule tests (`npm test`) and CI on every pull request
 
 **Phase 2 candidates** — tracked as issues in this repository
 
-- Online payments and payouts (currently the flow stops at confirmation)
+- Owner payout transfers through a payment provider (deposits are collected today)
+- Real PSP checkout sessions in front of the deposit (the webhook contract is ready)
 - Multi-slot / full-day bookings and recurring availability
-- Cover-photo uploads to object storage instead of the local filesystem
 - Email or WhatsApp notifications on request/confirmation
 - Venue editing and calendar blocking for owners
 

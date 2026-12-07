@@ -1,0 +1,216 @@
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import type Database from "better-sqlite3";
+import type { Result } from "./rules";
+
+/**
+ * Deposit slice of Phase 2.
+ *
+ * The marketplace takes a 25% deposit when an owner confirms a booking, refunds it
+ * when the guest cancels, and keeps the platform fee at 0% for now. The rules are
+ * provider agnostic:
+ *
+ * - `demo` (the default) captures the deposit locally, so the seeded app works with
+ *   no keys and no network.
+ * - Any real PSP can drive the same records by sending signed webhook events; the
+ *   deposit stays `authorised` until `payment.succeeded` arrives.
+ *
+ * Set `PAYMENTS_ENABLED=false` to turn the whole slice off and keep the Phase 1 flow.
+ */
+export const DEPOSIT_RATE = 0.25;
+export const PLATFORM_FEE_RATE = 0;
+export const PAYMENT_STATUSES = ["unpaid", "authorised", "paid", "refunded"] as const;
+export const PAYMENT_PROVIDERS = ["demo"] as const;
+
+export type BookingPaymentStatus = (typeof PAYMENT_STATUSES)[number];
+export type PaymentRowStatus = "authorised" | "paid" | "refunded" | "failed";
+
+export type Payment = {
+  id: number;
+  booking_id: number;
+  provider: string;
+  reference: string;
+  amount: number;
+  currency: string;
+  status: PaymentRowStatus;
+  created_at: string;
+  updated_at: string;
+  paid_at: string | null;
+};
+
+export type PaymentEnv = Record<string, string | undefined>;
+
+export function paymentsEnabled(env: PaymentEnv = process.env): boolean {
+  return env.PAYMENTS_ENABLED !== "false";
+}
+
+export function paymentProviderName(env: PaymentEnv = process.env): string {
+  return env.PAYMENT_PROVIDER?.trim() || "demo";
+}
+
+/** Deposit in whole rupees, rounded to the nearest rupee. */
+export function depositFor(total: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  return Math.round(total * DEPOSIT_RATE);
+}
+
+export function platformFeeFor(total: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  return Math.round(total * PLATFORM_FEE_RATE);
+}
+
+/** What the venue owner receives once the deposit is settled. */
+export function payoutFor(total: number): number {
+  return Math.max(0, total - platformFeeFor(total));
+}
+
+export function getPaymentByReference(
+  db: Database.Database,
+  reference: string,
+): Payment | null {
+  const row = db.prepare("SELECT * FROM payments WHERE reference = ?").get(reference) as
+    | Payment
+    | undefined;
+  return row ?? null;
+}
+
+export function getPaymentForBooking(db: Database.Database, bookingId: number): Payment | null {
+  const row = db.prepare("SELECT * FROM payments WHERE booking_id = ?").get(bookingId) as
+    | Payment
+    | undefined;
+  return row ?? null;
+}
+
+/** Creates the deposit charge that belongs to a confirmed booking. */
+export function authoriseDeposit(
+  db: Database.Database,
+  bookingId: number,
+  total: number,
+  options: { provider?: string } = {},
+): Payment | null {
+  const amount = depositFor(total);
+  if (amount <= 0) return null;
+
+  const provider = options.provider ?? paymentProviderName();
+  const reference = `${provider}_${randomUUID()}`;
+
+  db.prepare(
+    `INSERT INTO payments (booking_id, provider, reference, amount, status)
+     VALUES (?, ?, ?, ?, 'authorised')`,
+  ).run(bookingId, provider, reference, amount);
+  db.prepare("UPDATE bookings SET payment_status = 'authorised' WHERE id = ?").run(bookingId);
+
+  return getPaymentByReference(db, reference);
+}
+
+/** Marks an authorised deposit as collected. Safe to call repeatedly (webhook retries). */
+export function capturePayment(
+  db: Database.Database,
+  reference: string,
+): Result<{ status: "paid"; duplicate: boolean }> {
+  const payment = getPaymentByReference(db, reference);
+  if (!payment) return { ok: false, message: "That payment was not found." };
+
+  if (payment.status === "paid") {
+    return { ok: true, value: { status: "paid", duplicate: true } };
+  }
+  if (payment.status === "refunded") {
+    return { ok: false, message: "That payment has already been refunded." };
+  }
+
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE payments SET status = 'paid', paid_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+    ).run(payment.id);
+    db.prepare("UPDATE bookings SET payment_status = 'paid' WHERE id = ?").run(payment.booking_id);
+  })();
+
+  return { ok: true, value: { status: "paid", duplicate: false } };
+}
+
+/** Refunds the deposit for a booking, if one was taken. Cancelling again is a no-op. */
+export function refundPayment(db: Database.Database, bookingId: number): Result<null> {
+  const payment = getPaymentForBooking(db, bookingId);
+  if (!payment || payment.status === "refunded") return { ok: true, value: null };
+
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE payments SET status = 'refunded', updated_at = datetime('now') WHERE id = ?",
+    ).run(payment.id);
+    db.prepare("UPDATE bookings SET payment_status = 'refunded' WHERE id = ?").run(bookingId);
+  })();
+
+  return { ok: true, value: null };
+}
+
+/**
+ * Called when a booking becomes `confirmed`: opens the deposit charge and, for the
+ * local demo provider, captures it straight away. Real providers leave it
+ * `authorised` until their signed webhook confirms the capture.
+ */
+export function settleBookingOnConfirmation(
+  db: Database.Database,
+  bookingId: number,
+  total: number,
+  options: { env?: PaymentEnv; provider?: string } = {},
+): Payment | null {
+  const env = options.env ?? process.env;
+  if (!paymentsEnabled(env)) return null;
+
+  const payment = authoriseDeposit(db, bookingId, total, {
+    provider: options.provider ?? paymentProviderName(env),
+  });
+  if (!payment) return null;
+
+  if (payment.provider === "demo") capturePayment(db, payment.reference);
+  return getPaymentForBooking(db, bookingId);
+}
+
+/* --------------------------------------------------------------- webhooks */
+
+export type WebhookEvent = {
+  type: "payment.succeeded" | "payment.refunded";
+  reference: string;
+};
+
+export const WEBHOOK_EVENT_TYPES: WebhookEvent["type"][] = [
+  "payment.succeeded",
+  "payment.refunded",
+];
+
+/** HMAC-SHA256 of the raw request body, hex encoded, compared in constant time. */
+export function verifyWebhookSignature(
+  rawBody: string,
+  signature: string | null | undefined,
+  secret: string | null | undefined,
+): boolean {
+  if (!signature || !secret) return false;
+  const expected = Buffer.from(createHmac("sha256", secret).update(rawBody).digest("hex"));
+  const received = Buffer.from(signature.trim().toLowerCase());
+  if (expected.length !== received.length) return false;
+  return timingSafeEqual(expected, received);
+}
+
+export function signWebhookPayload(rawBody: string, secret: string): string {
+  return createHmac("sha256", secret).update(rawBody).digest("hex");
+}
+
+export function handleWebhookEvent(
+  db: Database.Database,
+  event: WebhookEvent,
+): Result<{ handled: boolean; duplicate: boolean }> {
+  if (event.type === "payment.succeeded") {
+    const captured = capturePayment(db, event.reference);
+    if (!captured.ok) return captured;
+    return { ok: true, value: { handled: true, duplicate: captured.value.duplicate } };
+  }
+
+  if (event.type === "payment.refunded") {
+    const payment = getPaymentByReference(db, event.reference);
+    if (!payment) return { ok: false, message: "That payment was not found." };
+    const alreadyRefunded = payment.status === "refunded";
+    refundPayment(db, payment.booking_id);
+    return { ok: true, value: { handled: true, duplicate: alreadyRefunded } };
+  }
+
+  return { ok: false, message: "Unknown event type." };
+}

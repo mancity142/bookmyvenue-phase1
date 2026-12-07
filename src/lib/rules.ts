@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { SLOTS } from "./db";
+import { refundPayment, settleBookingOnConfirmation } from "./payments";
 
 /**
  * Business rules live here rather than inside the server actions so they can be
@@ -134,7 +135,10 @@ export function cancelBooking(
     return invalid("Only pending or confirmed bookings can be cancelled.");
   }
 
-  db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(bookingId);
+  db.transaction(() => {
+    db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(bookingId);
+    refundPayment(db, bookingId);
+  })();
   return { ok: true, value: null };
 }
 
@@ -148,16 +152,21 @@ export function respondToBooking(
 
   const row = db
     .prepare(
-      `SELECT b.id, b.status FROM bookings b
+      `SELECT b.id, b.status, b.total FROM bookings b
        JOIN venues v ON v.id = b.venue_id
        WHERE b.id = ? AND v.owner_id = ?`,
     )
-    .get(bookingId, ownerId) as { id: number; status: string } | undefined;
+    .get(bookingId, ownerId) as { id: number; status: string; total: number } | undefined;
 
   if (!row) return invalid("That booking was not found.");
   if (row.status !== "pending") return invalid("Only pending requests can be answered.");
 
-  db.prepare("UPDATE bookings SET status = ? WHERE id = ?").run(status, bookingId);
+  db.transaction(() => {
+    db.prepare("UPDATE bookings SET status = ? WHERE id = ?").run(status, bookingId);
+    // Accepting a request is the point where the deposit is collected.
+    if (status === "confirmed") settleBookingOnConfirmation(db, bookingId, row.total);
+  })();
+
   return { ok: true, value: status };
 }
 
