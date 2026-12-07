@@ -84,6 +84,8 @@ export function applySchema(db: Database.Database) {
       total INTEGER NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'confirmed', 'declined', 'cancelled')),
+      payment_status TEXT NOT NULL DEFAULT 'unpaid'
+        CHECK (payment_status IN ('unpaid', 'authorised', 'paid', 'refunded')),
       note TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -96,6 +98,24 @@ export function applySchema(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS bookings_renter ON bookings (renter_id);
     CREATE INDEX IF NOT EXISTS bookings_venue ON bookings (venue_id);
 
+    -- One deposit per booking. reference is the provider's handle for the charge and the
+    -- idempotency key for webhook deliveries.
+    CREATE TABLE IF NOT EXISTS payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      booking_id INTEGER NOT NULL UNIQUE REFERENCES bookings(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL,
+      reference TEXT NOT NULL UNIQUE,
+      amount INTEGER NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'INR',
+      status TEXT NOT NULL DEFAULT 'authorised'
+        CHECK (status IN ('authorised', 'paid', 'refunded', 'failed')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      paid_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS payments_booking ON payments (booking_id);
+
     CREATE TABLE IF NOT EXISTS reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
@@ -106,6 +126,20 @@ export function applySchema(db: Database.Database) {
       UNIQUE (venue_id, user_id)
     );
   `);
+
+  // Databases created before payments shipped still need the booking column.
+  ensureColumn(
+    db,
+    "bookings",
+    "payment_status",
+    "TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'authorised', 'paid', 'refunded'))",
+  );
+}
+
+function ensureColumn(db: Database.Database, table: string, column: string, definition: string) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (columns.some((entry) => entry.name === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
 type SeedVenue = {
