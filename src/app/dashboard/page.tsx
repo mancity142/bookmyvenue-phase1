@@ -3,7 +3,7 @@ import { cancelBookingAction } from "@/app/actions";
 import StatusBadge from "@/components/StatusBadge";
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatPrice, slotLabel } from "@/lib/format";
-import { getRenterBookings } from "@/lib/queries";
+import { getRenterBookings, type Booking } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +13,14 @@ type Props = { searchParams: Promise<Record<string, string | string[] | undefine
 
 function one(value: string | string[] | undefined): string {
   return (Array.isArray(value) ? value[0] : value)?.trim() ?? "";
+}
+
+function depositLabel(booking: Booking): string {
+  if (!booking.deposit) return "—";
+  if (booking.payment_status === "paid") return `Deposit paid ${formatPrice(booking.deposit)}`;
+  if (booking.payment_status === "authorised") return `Deposit due ${formatPrice(booking.deposit)}`;
+  if (booking.payment_status === "refunded") return `Deposit refunded ${formatPrice(booking.deposit)}`;
+  return "—";
 }
 
 export default async function DashboardPage({ searchParams }: Props) {
@@ -73,6 +81,7 @@ export default async function DashboardPage({ searchParams }: Props) {
                   <th>Slot</th>
                   <th>Guests</th>
                   <th>Total</th>
+                  <th>Deposit</th>
                   <th>Status</th>
                   <th />
                 </tr>
@@ -96,6 +105,7 @@ export default async function DashboardPage({ searchParams }: Props) {
                     <td className="nowrap small">{slotLabel(booking.slot)}</td>
                     <td>{booking.guests}</td>
                     <td className="nowrap">{formatPrice(booking.total)}</td>
+                    <td className="nowrap small">{depositLabel(booking)}</td>
                     <td>
                       <StatusBadge status={booking.status} />
                     </td>
