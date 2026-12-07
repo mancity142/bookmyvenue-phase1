@@ -1,8 +1,5 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
-import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { authenticate, createSession, destroySession, getCurrentUser, homeFor, type Role } from "@/lib/auth";
@@ -17,6 +14,7 @@ import {
   validateBookingRequest,
   validateRegistration,
 } from "@/lib/rules";
+import { uploadVenuePhoto } from "@/lib/storage";
 
 function text(form: FormData, key: string): string {
   const value = form.get(key);
@@ -147,15 +145,12 @@ const FALLBACK_IMAGES: Record<string, string> = {
 
 async function saveUpload(file: File | null): Promise<string | null> {
   if (!file || file.size === 0) return null;
-  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return null;
-  if (file.size > 4 * 1024 * 1024) return null;
 
-  const extension = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
-  const name = `${randomUUID()}.${extension}`;
-  const directory = path.join(process.cwd(), "public", "uploads");
-  await fs.mkdir(directory, { recursive: true });
-  await fs.writeFile(path.join(directory, name), Buffer.from(await file.arrayBuffer()));
-  return `/uploads/${name}`;
+  const uploaded = await uploadVenuePhoto(file);
+  if (uploaded && !uploaded.ok) {
+    fail("/owner/venues/new", uploaded.message);
+  }
+  return uploaded?.url ?? null;
 }
 
 export async function createVenueAction(form: FormData) {
