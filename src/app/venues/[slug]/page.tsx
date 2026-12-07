@@ -207,7 +207,7 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
               ))
             )}
 
-            {user ? (
+            {user?.role === "renter" ? (
               <form action={reviewAction} className="panel" style={{ marginTop: "1.25rem" }}>
                 <input type="hidden" name="venueId" value={venue.id} />
                 <input type="hidden" name="slug" value={venue.slug} />
@@ -240,10 +240,16 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
               </form>
             ) : (
               <p className="small muted">
-                <Link href={`/login?next=/venues/${venue.slug}`} style={{ textDecoration: "underline" }}>
-                  Sign in
-                </Link>{" "}
-                to leave a review.
+                {user ? (
+                  "Reviews come from guest accounts, so owners and moderators cannot rate a listing."
+                ) : (
+                  <>
+                    <Link href={`/login?next=/venues/${venue.slug}`} style={{ textDecoration: "underline" }}>
+                      Sign in
+                    </Link>{" "}
+                    to leave a review.
+                  </>
+                )}
               </p>
             )}
           </section>

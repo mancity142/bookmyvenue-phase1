@@ -239,11 +239,19 @@ export async function reviewAction(form: FormData) {
   const slug = text(form, "slug");
   if (!user) redirect(`/login?next=${encodeURIComponent(`/venues/${slug}`)}`);
 
+  if (user.role !== "renter") {
+    fail(`/venues/${slug}`, "Only guest accounts can review a venue.");
+  }
+
   const venueId = Number(text(form, "venueId"));
   const rating = Number(text(form, "rating"));
   const comment = text(form, "comment");
 
-  if (!getVenueById(venueId)) fail("/venues", "That venue no longer exists.");
+  const venue = getVenueById(venueId);
+  if (!venue) fail("/venues", "That venue no longer exists.");
+  if (venue.status !== "approved") {
+    fail(`/venues/${slug}`, "This listing is not open for reviews yet.");
+  }
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) fail(`/venues/${slug}`, "Choose a rating from 1 to 5 stars.");
   if (comment.length < 10) fail(`/venues/${slug}`, "Write at least 10 characters about your experience.");
 
