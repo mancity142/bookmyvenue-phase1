@@ -70,6 +70,8 @@ export function applySchema(db: Database.Database) {
       price_per_slot INTEGER NOT NULL,
       amenities TEXT NOT NULL DEFAULT '[]',
       image TEXT NOT NULL,
+      latitude REAL,
+      longitude REAL,
       status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'approved', 'rejected')),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -83,6 +85,8 @@ export function applySchema(db: Database.Database) {
       slot TEXT NOT NULL,
       guests INTEGER NOT NULL,
       total INTEGER NOT NULL,
+      -- Rows created by one request (one or more slots on the same date) share a group.
+      group_id TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'confirmed', 'declined', 'cancelled')),
       payment_status TEXT NOT NULL DEFAULT 'unpaid'
@@ -117,6 +121,21 @@ export function applySchema(db: Database.Database) {
 
     CREATE INDEX IF NOT EXISTS payments_booking ON payments (booking_id);
 
+    -- Exactly-once booking API: the caller's Idempotency-Key and a hash of the body
+    -- decide between a replay and a conflicting reuse of the same key.
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+      key TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL,
+      request_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'processing'
+        CHECK (status IN ('processing', 'completed')),
+      status_code INTEGER NOT NULL DEFAULT 201,
+      response TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (key, user_id)
+    );
+
     CREATE TABLE IF NOT EXISTS reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
@@ -135,6 +154,15 @@ export function applySchema(db: Database.Database) {
     "payment_status",
     "TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'authorised', 'paid', 'refunded'))",
   );
+
+  // Multi-slot bookings group their rows; older rows become single-row groups.
+  ensureColumn(db, "bookings", "group_id", "TEXT NOT NULL DEFAULT ''");
+  db.exec("UPDATE bookings SET group_id = 'legacy-' || id WHERE group_id = ''");
+  db.exec("CREATE INDEX IF NOT EXISTS bookings_group ON bookings (group_id)");
+
+  // Location data is optional so existing listings keep working without it.
+  ensureColumn(db, "venues", "latitude", "REAL");
+  ensureColumn(db, "venues", "longitude", "REAL");
 }
 
 function ensureColumn(db: Database.Database, table: string, column: string, definition: string) {
