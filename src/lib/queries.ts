@@ -1,3 +1,4 @@
+import type Database from "better-sqlite3";
 import { getDb } from "./db";
 
 export type Venue = {
@@ -51,7 +52,7 @@ export type VenueFilters = {
   sort?: string;
 };
 
-export function listVenues(filters: VenueFilters): Venue[] {
+export function listVenues(filters: VenueFilters, database?: Database.Database): Venue[] {
   const where = ["v.status = 'approved'"];
   const params: (string | number)[] = [];
 
@@ -90,15 +91,17 @@ export function listVenues(filters: VenueFilters): Venue[] {
           ? "v.capacity DESC"
           : "review_count DESC, v.capacity DESC";
 
-  const rows = getDb()
+  const rows = (database ?? getDb())
     .prepare(`${VENUE_SELECT} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 60`)
     .all(...params) as VenueRow[];
 
   return rows.map(toVenue);
 }
 
-export function getVenueBySlug(slug: string): Venue | null {
-  const row = getDb().prepare(`${VENUE_SELECT} WHERE v.slug = ?`).get(slug) as VenueRow | undefined;
+export function getVenueBySlug(slug: string, database?: Database.Database): Venue | null {
+  const row = (database ?? getDb())
+    .prepare(`${VENUE_SELECT} WHERE v.slug = ?`)
+    .get(slug) as VenueRow | undefined;
   return row ? toVenue(row) : null;
 }
 

@@ -41,7 +41,7 @@ declare global {
   var __bmvDb: Database.Database | undefined;
 }
 
-function createSchema(db: Database.Database) {
+export function applySchema(db: Database.Database) {
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -326,7 +326,7 @@ export function getDb(): Database.Database {
 
   fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   const db = new Database(DB_PATH);
-  createSchema(db);
+  applySchema(db);
   seed(db);
 
   globalThis.__bmvDb = db;
