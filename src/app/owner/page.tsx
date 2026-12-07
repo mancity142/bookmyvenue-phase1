@@ -24,6 +24,10 @@ export default async function OwnerPage({ searchParams }: Props) {
   const requests = bookings.filter((booking) => booking.status === "pending");
   const confirmed = bookings.filter((booking) => booking.status === "confirmed");
   const revenue = confirmed.reduce((total, booking) => total + booking.total, 0);
+  const deposits = confirmed.reduce(
+    (total, booking) => total + (booking.payment_status === "paid" ? booking.deposit ?? 0 : 0),
+    0,
+  );
   const live = venues.filter((venue) => venue.status === "approved").length;
 
   return (
@@ -75,6 +79,10 @@ export default async function OwnerPage({ searchParams }: Props) {
         <div className="stat">
           <div className="stat__label">Confirmed revenue</div>
           <div className="stat__value">{formatPrice(revenue)}</div>
+        </div>
+        <div className="stat">
+          <div className="stat__label">Deposits collected</div>
+          <div className="stat__value">{formatPrice(deposits)}</div>
         </div>
       </div>
 
@@ -194,6 +202,7 @@ export default async function OwnerPage({ searchParams }: Props) {
                     <th>Slot</th>
                     <th>Guests</th>
                     <th>Payout</th>
+                    <th>Deposit</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -205,6 +214,15 @@ export default async function OwnerPage({ searchParams }: Props) {
                       <td className="nowrap small">{slotLabel(booking.slot)}</td>
                       <td>{booking.guests}</td>
                       <td className="nowrap">{formatPrice(booking.total)}</td>
+                      <td className="nowrap small">
+                        {booking.payment_status === "paid" && booking.deposit
+                          ? `${formatPrice(booking.deposit)} received`
+                          : booking.payment_status === "refunded"
+                            ? "Refunded"
+                            : booking.payment_status === "authorised" && booking.deposit
+                              ? `${formatPrice(booking.deposit)} pending`
+                              : "—"}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
