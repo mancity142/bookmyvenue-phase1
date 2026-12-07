@@ -140,6 +140,27 @@ describe("deposits on confirmation", () => {
     }
   });
 
+  it("opens the deposit once, even if confirmation is retried", () => {
+    const fixture = createFixture();
+    try {
+      const bookingId = book(fixture);
+      const first = settleBookingOnConfirmation(fixture.db, bookingId, 42000);
+      const second = settleBookingOnConfirmation(fixture.db, bookingId, 42000);
+
+      assert.ok(first);
+      assert.equal(second?.id, first.id);
+      assert.equal(second?.reference, first.reference);
+
+      const count = fixture.db
+        .prepare("SELECT COUNT(*) AS n FROM payments WHERE booking_id = ?")
+        .get(bookingId) as { n: number };
+      assert.equal(count.n, 1);
+      assert.equal(paymentStatusOf(fixture, bookingId), "paid");
+    } finally {
+      fixture.close();
+    }
+  });
+
   it("keeps the deposit authorised for a real provider until its webhook arrives", () => {
     const fixture = createFixture();
     try {

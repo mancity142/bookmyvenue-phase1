@@ -58,7 +58,7 @@ export function platformFeeFor(total: number): number {
   return Math.round(total * PLATFORM_FEE_RATE);
 }
 
-/** What the venue owner receives once the deposit is settled. */
+/** Booking total the venue owner keeps; the platform fee is 0% for now. */
 export function payoutFor(total: number): number {
   return Math.max(0, total - platformFeeFor(total));
 }
@@ -80,7 +80,11 @@ export function getPaymentForBooking(db: Database.Database, bookingId: number): 
   return row ?? null;
 }
 
-/** Creates the deposit charge that belongs to a confirmed booking. */
+/**
+ * Creates the deposit charge that belongs to a confirmed booking. Opening the
+ * deposit twice (a retried confirmation, or a second accept) returns the
+ * existing charge instead of failing the unique `booking_id` constraint.
+ */
 export function authoriseDeposit(
   db: Database.Database,
   bookingId: number,
@@ -90,13 +94,35 @@ export function authoriseDeposit(
   const amount = depositFor(total);
   if (amount <= 0) return null;
 
+  const existing = getPaymentForBooking(db, bookingId);
+  if (existing) {
+    // `failed` is not a booking status; leave those bookings unpaid.
+    const bookingStatus = existing.status === "failed" ? "unpaid" : existing.status;
+    db.prepare("UPDATE bookings SET payment_status = ? WHERE id = ?").run(bookingStatus, bookingId);
+    return existing;
+  }
+
   const provider = options.provider ?? paymentProviderName();
   const reference = `${provider}_${randomUUID()}`;
 
-  db.prepare(
-    `INSERT INTO payments (booking_id, provider, reference, amount, status)
-     VALUES (?, ?, ?, ?, 'authorised')`,
-  ).run(bookingId, provider, reference, amount);
+  const inserted = db
+    .prepare(
+      `INSERT INTO payments (booking_id, provider, reference, amount, status)
+       VALUES (?, ?, ?, ?, 'authorised')
+       ON CONFLICT DO NOTHING`,
+    )
+    .run(bookingId, provider, reference, amount);
+
+  if (inserted.changes === 0) {
+    // Another writer opened the deposit first; never take a second one.
+    const raced = getPaymentForBooking(db, bookingId);
+    if (raced) {
+      const bookingStatus = raced.status === "failed" ? "unpaid" : raced.status;
+      db.prepare("UPDATE bookings SET payment_status = ? WHERE id = ?").run(bookingStatus, bookingId);
+    }
+    return raced;
+  }
+
   db.prepare("UPDATE bookings SET payment_status = 'authorised' WHERE id = ?").run(bookingId);
 
   return getPaymentByReference(db, reference);
