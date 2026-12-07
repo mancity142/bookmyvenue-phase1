@@ -21,7 +21,7 @@ keys, one command to run.
 - See a 7-day availability grid per venue — morning, afternoon and evening slots
 - Request a slot with guest count and a note to the owner
 - Track requests and bookings in a guest dashboard, cancel when plans change
-- Leave a star rating and a review on any venue
+- Leave a star rating and a review on any live venue (guest accounts only)
 
 **For venue owners**
 
