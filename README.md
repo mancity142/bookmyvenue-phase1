@@ -78,6 +78,7 @@ Open <http://127.0.0.1:3000>. The database is created and seeded on first reques
 Other scripts:
 
 ```bash
+npm test            # rule tests against an in-memory SQLite fixture
 npm run build       # production build (type checking included)
 npm run start       # serve the production build
 npm run typecheck   # tsc --noEmit
@@ -104,6 +105,29 @@ queue, three reviews and two bookings so every dashboard has something in it.
    studio** → accept the request.
 3. Sign in as `admin@bookmyvenue.com` → approve a listing from the moderation queue.
 4. Try requesting the same slot twice — the second request is rejected with a clear message.
+
+---
+
+## Tests
+
+`npm test` runs the rule suite with Node's built-in test runner (`node:test`) via `tsx`, against a
+disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed is not
+touched.
+
+Business rules live in `src/lib/rules.ts` and are imported by both the server actions and the tests,
+so there is one implementation to keep honest:
+
+- A second live request for the same venue, date and slot is rejected (rule check **and** the
+  `bookings_live_slot` partial unique index)
+- Cancelling or declining frees the slot again; only the booking guest can cancel
+- Past dates, malformed dates, unknown slots and guest counts outside `1..capacity` are rejected
+- Only the owning venue's owner can answer a request, and only while it is pending
+- Pending and rejected listings stay out of search and 404 for guests, other owners and visitors,
+  while the owning venue and moderators can still preview them
+- Registration validation, case-insensitive duplicate email detection and scrypt password checks
+
+GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
+request and on `main`.
 
 ---
 
@@ -175,13 +199,13 @@ local development only.
 - [x] Booking request → owner accept/decline
 - [x] Reviews and ratings
 - [x] Owner and moderator dashboards
+- [x] Rule tests (`npm test`) and CI on every pull request
 
 **Phase 2 candidates** — tracked as issues in this repository
 
 - Online payments and payouts (currently the flow stops at confirmation)
 - Multi-slot / full-day bookings and recurring availability
 - Cover-photo uploads to object storage instead of the local filesystem
-- Automated tests + CI for the booking rules
 - Email or WhatsApp notifications on request/confirmation
 - Venue editing and calendar blocking for owners
 
