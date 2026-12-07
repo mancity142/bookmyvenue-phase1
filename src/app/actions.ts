@@ -49,11 +49,22 @@ export async function registerAction(form: FormData) {
     fail("/register", "An account with that email already exists. Try signing in.");
   }
 
-  const result = db
-    .prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)")
-    .run(name, email, hashPassword(password), role);
+  let userId = 0;
+  try {
+    const result = db
+      .prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)")
+      .run(name, email, hashPassword(password), role);
+    userId = Number(result.lastInsertRowid);
+  } catch (error) {
+    // Two signups for the same address can pass the pre-check together; the unique
+    // index is the real guard, and it should not surface as a 500.
+    if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) {
+      fail("/register", "An account with that email already exists. Try signing in.");
+    }
+    throw error;
+  }
 
-  await createSession(Number(result.lastInsertRowid));
+  await createSession(userId);
   redirect(homeFor(role as Role));
 }
 
@@ -225,9 +236,10 @@ export async function moderateVenueAction(form: FormData) {
   const decision = text(form, "decision");
   if (decision !== "approve" && decision !== "reject") fail("/admin", "Unknown decision.");
 
-  getDb()
+  const updated = getDb()
     .prepare("UPDATE venues SET status = ? WHERE id = ?")
     .run(decision === "approve" ? "approved" : "rejected", venueId);
+  if (updated.changes === 0) fail("/admin", "That listing was not found.");
 
   revalidatePath("/admin");
   revalidatePath("/venues");
