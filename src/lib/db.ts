@@ -1,0 +1,334 @@
+import Database from "better-sqlite3";
+import fs from "node:fs";
+import path from "node:path";
+import { hashPassword } from "./password";
+
+const DATA_DIR = path.join(process.cwd(), "data");
+const DB_PATH = process.env.DATABASE_PATH ?? path.join(DATA_DIR, "bookmyvenue.db");
+
+export const SLOTS = [
+  { id: "morning", label: "Morning", time: "9:00 – 13:00" },
+  { id: "afternoon", label: "Afternoon", time: "14:00 – 18:00" },
+  { id: "evening", label: "Evening", time: "19:00 – 23:00" },
+] as const;
+
+export const VENUE_TYPES = [
+  "Banquet hall",
+  "Rooftop",
+  "Café",
+  "Creative studio",
+  "Community hall",
+  "Outdoor lawn",
+  "Auditorium",
+  "Boardroom",
+] as const;
+
+export const AMENITIES = [
+  "Free parking",
+  "Air conditioning",
+  "Stage & lighting",
+  "Sound system",
+  "In-house catering",
+  "Wi-Fi",
+  "Wheelchair access",
+  "Projector & screen",
+  "Kitchen access",
+  "Outdoor seating",
+] as const;
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __bmvDb: Database.Database | undefined;
+}
+
+function createSchema(db: Database.Database) {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('renter', 'owner', 'admin')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS venues (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      tagline TEXT NOT NULL,
+      description TEXT NOT NULL,
+      type TEXT NOT NULL,
+      city TEXT NOT NULL,
+      address TEXT NOT NULL,
+      capacity INTEGER NOT NULL,
+      price_per_slot INTEGER NOT NULL,
+      amenities TEXT NOT NULL DEFAULT '[]',
+      image TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS bookings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
+      renter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      slot TEXT NOT NULL,
+      guests INTEGER NOT NULL,
+      total INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'confirmed', 'declined', 'cancelled')),
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- A venue can only be held by one live booking per date + slot.
+    CREATE UNIQUE INDEX IF NOT EXISTS bookings_live_slot
+      ON bookings (venue_id, date, slot)
+      WHERE status IN ('pending', 'confirmed');
+
+    CREATE INDEX IF NOT EXISTS bookings_renter ON bookings (renter_id);
+    CREATE INDEX IF NOT EXISTS bookings_venue ON bookings (venue_id);
+
+    CREATE TABLE IF NOT EXISTS reviews (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+      comment TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (venue_id, user_id)
+    );
+  `);
+}
+
+type SeedVenue = {
+  owner: "maya" | "dev" | "sana";
+  name: string;
+  slug: string;
+  tagline: string;
+  description: string;
+  type: string;
+  city: string;
+  address: string;
+  capacity: number;
+  price: number;
+  amenities: string[];
+  image: string;
+  status: "approved" | "pending";
+};
+
+const SEED_VENUES: SeedVenue[] = [
+  {
+    owner: "maya",
+    name: "The Amber Banquet",
+    slug: "the-amber-banquet",
+    tagline: "Chandelier-lit banquets for weddings and receptions",
+    description:
+      "A 500-guest banquet hall with a raised stage, pre-function lawn and in-house catering kitchen. The Amber has hosted weddings, sangeets and company annual days for a decade. Our team handles setup, valet parking and a dedicated event manager for every booking.",
+    type: "Banquet hall",
+    city: "Bengaluru",
+    address: "12th Main, Indiranagar, Bengaluru 560038",
+    capacity: 500,
+    price: 42000,
+    amenities: ["Free parking", "Air conditioning", "Stage & lighting", "Sound system", "In-house catering", "Wheelchair access"],
+    image: "/venues/banquet-hall.jpg",
+    status: "approved",
+  },
+  {
+    owner: "maya",
+    name: "Skyline Rooftop",
+    slug: "skyline-rooftop",
+    tagline: "Open-air terrace with a city skyline backdrop",
+    description:
+      "A 120-guest rooftop terrace in Lower Parel with string lighting, lounge seating and a covered bar area. Perfect for birthday parties, product launches and team offsites. Rain cover available on request.",
+    type: "Rooftop",
+    city: "Mumbai",
+    address: "Senapati Bapat Marg, Lower Parel, Mumbai 400013",
+    capacity: 120,
+    price: 18500,
+    amenities: ["Outdoor seating", "Sound system", "Wi-Fi", "Kitchen access"],
+    image: "/venues/rooftop-terrace.jpg",
+    status: "approved",
+  },
+  {
+    owner: "dev",
+    name: "Studio Nine",
+    slug: "studio-nine",
+    tagline: "Daylight studio for workshops, shoots and small meets",
+    description:
+      "A quiet 40-person creative studio in Koregaon Park with north-facing windows, movable tables and a small kitchenette. Popular with art workshops, book clubs and photo shoots. Furniture can be rearranged freely.",
+    type: "Creative studio",
+    city: "Pune",
+    address: "Lane 7, Koregaon Park, Pune 411001",
+    capacity: 40,
+    price: 6500,
+    amenities: ["Wi-Fi", "Projector & screen", "Kitchen access", "Air conditioning"],
+    image: "/venues/art-studio.jpg",
+    status: "approved",
+  },
+  {
+    owner: "dev",
+    name: "The Reading Room Café",
+    slug: "the-reading-room-cafe",
+    tagline: "A cosy café corner for meetups and readings",
+    description:
+      "Book the mezzanine of an independent café in Jayanagar for your next meetup. Seats 50, includes a projector, and our baristas stay on for coffee service. Evening slots come with the full café to yourselves.",
+    type: "Café",
+    city: "Bengaluru",
+    address: "4th Block, Jayanagar, Bengaluru 560011",
+    capacity: 50,
+    price: 5000,
+    amenities: ["Wi-Fi", "In-house catering", "Projector & screen", "Air conditioning"],
+    image: "/venues/cafe-lounge.jpg",
+    status: "approved",
+  },
+  {
+    owner: "sana",
+    name: "Sunrise Community Hall",
+    slug: "sunrise-community-hall",
+    tagline: "Affordable, accessible hall for community events",
+    description:
+      "A no-frills 250-seat hall in Secunderabad run by a neighbourhood trust. Wheelchair accessible, with a stage, basic sound and a large kitchen. Ideal for cultural programmes, classes and society meetings.",
+    type: "Community hall",
+    city: "Hyderabad",
+    address: "MG Road, Secunderabad, Hyderabad 500003",
+    capacity: 250,
+    price: 12000,
+    amenities: ["Free parking", "Stage & lighting", "Sound system", "Wheelchair access", "Kitchen access"],
+    image: "/venues/community-hall.jpg",
+    status: "approved",
+  },
+  {
+    owner: "sana",
+    name: "Palm Grove Lawns",
+    slug: "palm-grove-lawns",
+    tagline: "Garden lawns under fairy lights",
+    description:
+      "Two acres of lawn in ECR with a permanent marquee, fairy lights through the palms and space for 350 guests. Caterers can use the service yard, and the venue is available for both daytime and evening functions.",
+    type: "Outdoor lawn",
+    city: "Chennai",
+    address: "East Coast Road, Injambakkam, Chennai 600115",
+    capacity: 350,
+    price: 36000,
+    amenities: ["Free parking", "Outdoor seating", "Stage & lighting", "Kitchen access"],
+    image: "/venues/garden-lawn.jpg",
+    status: "approved",
+  },
+  {
+    owner: "sana",
+    name: "Lakeside Pavilion",
+    slug: "lakeside-pavilion",
+    tagline: "A quiet lawn pavilion beside the lake",
+    description:
+      "A new 200-guest pavilion on the edge of Lake Pichola, with a covered deck and an open lawn. Currently awaiting platform approval — our team is finishing the photo shoot and safety checklist.",
+    type: "Outdoor lawn",
+    city: "Udaipur",
+    address: "Rang Sagar Road, Udaipur 313001",
+    capacity: 200,
+    price: 24000,
+    amenities: ["Outdoor seating", "Free parking", "Kitchen access"],
+    image: "/venues/garden-lawn.jpg",
+    status: "pending",
+  },
+  {
+    owner: "dev",
+    name: "The Makers' Loft",
+    slug: "the-makers-loft",
+    tagline: "Industrial loft for hackathons and team sprints",
+    description:
+      "A 60-person loft in HSR Layout with long shared tables, fast Wi-Fi, a whiteboard wall and unlimited filter coffee. Built for hackathons, design sprints and study groups.",
+    type: "Creative studio",
+    city: "Bengaluru",
+    address: "27th Main, HSR Layout, Bengaluru 560102",
+    capacity: 60,
+    price: 8500,
+    amenities: ["Wi-Fi", "Projector & screen", "Air conditioning", "Kitchen access"],
+    image: "/venues/art-studio.jpg",
+    status: "pending",
+  },
+];
+
+function daysFromNow(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function seed(db: Database.Database) {
+  const count = db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number };
+  if (count.n > 0) return;
+
+  const insertUser = db.prepare(
+    "INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)",
+  );
+  const password = hashPassword("Password123!");
+
+  const maya = insertUser.run("Maya Kapoor", "owner@bookmyvenue.com", password, "owner").lastInsertRowid;
+  const dev = insertUser.run("Dev Sharma", "dev@bookmyvenue.com", password, "owner").lastInsertRowid;
+  const sana = insertUser.run("Sana Iyer", "sana@bookmyvenue.com", password, "owner").lastInsertRowid;
+  const renter = insertUser.run("Riya Nair", "renter@bookmyvenue.com", password, "renter").lastInsertRowid;
+  insertUser.run("Arjun Mehta", "arjun@example.com", password, "renter");
+  insertUser.run("Platform Admin", "admin@bookmyvenue.com", password, "admin");
+
+  const owners = { maya, dev, sana } as const;
+
+  const insertVenue = db.prepare(`
+    INSERT INTO venues (owner_id, slug, name, tagline, description, type, city, address,
+                        capacity, price_per_slot, amenities, image, status)
+    VALUES (@owner_id, @slug, @name, @tagline, @description, @type, @city, @address,
+            @capacity, @price, @amenities, @image, @status)
+  `);
+
+  const venueIds = new Map<string, number>();
+  for (const venue of SEED_VENUES) {
+    const { lastInsertRowid } = insertVenue.run({
+      owner_id: owners[venue.owner],
+      slug: venue.slug,
+      name: venue.name,
+      tagline: venue.tagline,
+      description: venue.description,
+      type: venue.type,
+      city: venue.city,
+      address: venue.address,
+      capacity: venue.capacity,
+      price: venue.price,
+      amenities: JSON.stringify(venue.amenities),
+      image: venue.image,
+      status: venue.status,
+    });
+    venueIds.set(venue.slug, Number(lastInsertRowid));
+  }
+
+  const insertBooking = db.prepare(`
+    INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, status, note)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insertBooking.run(venueIds.get("skyline-rooftop"), renter, daysFromNow(9), "evening", 60, 18500, "confirmed", "Team offsite — vegetarian dinner for 60.");
+  insertBooking.run(venueIds.get("the-amber-banquet"), renter, daysFromNow(21), "afternoon", 220, 42000, "pending", "Engagement ceremony, need 30 mins early access for decorators.");
+
+  const insertReview = db.prepare(
+    "INSERT INTO reviews (venue_id, user_id, rating, comment) VALUES (?, ?, ?, ?)",
+  );
+  insertReview.run(venueIds.get("the-amber-banquet"), renter, 5, "Spotless hall, and the event manager handled our decor vendors without a fuss.");
+  insertReview.run(venueIds.get("skyline-rooftop"), renter, 4, "The skyline at sunset is the whole show. Sound carried well, lift access is a bit slow.");
+  insertReview.run(venueIds.get("the-reading-room-cafe"), renter, 5, "We booked the evening slot for a book club of 30. Quiet, warm, and the coffee kept coming.");
+}
+
+export function getDb(): Database.Database {
+  if (globalThis.__bmvDb) return globalThis.__bmvDb;
+
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  const db = new Database(DB_PATH);
+  createSchema(db);
+  seed(db);
+
+  globalThis.__bmvDb = db;
+  return db;
+}

@@ -1,0 +1,94 @@
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { cache } from "react";
+import { getDb } from "./db";
+import { verifyPassword } from "./password";
+
+const COOKIE_NAME = "bmv_session";
+const SESSION_DAYS = 30;
+const SECRET = process.env.SESSION_SECRET ?? "bookmyvenue-dev-secret";
+
+export type Role = "renter" | "owner" | "admin";
+
+export type SessionUser = {
+  id: number;
+  name: string;
+  email: string;
+  role: Role;
+};
+
+function sign(payload: string): string {
+  return createHmac("sha256", SECRET).update(payload).digest("base64url");
+}
+
+export async function createSession(userId: number) {
+  const payload = Buffer.from(
+    JSON.stringify({ uid: userId, exp: Date.now() + SESSION_DAYS * 86_400_000 }),
+  ).toString("base64url");
+
+  const store = await cookies();
+  store.set(COOKIE_NAME, `${payload}.${sign(payload)}`, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: SESSION_DAYS * 86_400,
+  });
+}
+
+export async function destroySession() {
+  const store = await cookies();
+  store.delete(COOKIE_NAME);
+}
+
+export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
+  const store = await cookies();
+  const raw = store.get(COOKIE_NAME)?.value;
+  if (!raw) return null;
+
+  const [payload, signature] = raw.split(".");
+  if (!payload || !signature) return null;
+
+  const expected = Buffer.from(sign(payload));
+  const actual = Buffer.from(signature);
+  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
+
+  let parsed: { uid?: number; exp?: number };
+  try {
+    parsed = JSON.parse(Buffer.from(payload, "base64url").toString());
+  } catch {
+    return null;
+  }
+  if (!parsed.uid || !parsed.exp || parsed.exp < Date.now()) return null;
+
+  const user = getDb()
+    .prepare("SELECT id, name, email, role FROM users WHERE id = ?")
+    .get(parsed.uid) as SessionUser | undefined;
+
+  return user ?? null;
+});
+
+export async function requireUser(role?: Role, returnTo = "/dashboard"): Promise<SessionUser> {
+  const user = await getCurrentUser();
+  if (!user) redirect(`/login?next=${encodeURIComponent(returnTo)}`);
+  if (role && user.role !== role) {
+    redirect(homeFor(user.role));
+  }
+  return user;
+}
+
+export function homeFor(role: Role): string {
+  if (role === "admin") return "/admin";
+  if (role === "owner") return "/owner";
+  return "/venues";
+}
+
+export async function authenticate(email: string, password: string): Promise<SessionUser | null> {
+  const row = getDb()
+    .prepare("SELECT id, name, email, role, password_hash FROM users WHERE email = ?")
+    .get(email.trim()) as (SessionUser & { password_hash: string }) | undefined;
+
+  if (!row || !verifyPassword(password, row.password_hash)) return null;
+  return { id: row.id, name: row.name, email: row.email, role: row.role };
+}
