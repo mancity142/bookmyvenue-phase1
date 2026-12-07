@@ -1,27 +1,204 @@
-About the project the applications it covers 
+# BookMyVenue — Phase 1 MVP
 
-<img width="992" height="555" alt="image" src="https://github.com/user-attachments/assets/d95efdbb-4ef0-41d7-8c6b-c51e77db0043" />
+A free, open marketplace for community spaces: banquet halls, rooftops, cafés, studios,
+community halls and lawns that sit empty for most of the week.
 
-Problems faced: no central platform, no digital place for events to be booked
+This repository is the **Phase 1 MVP**: a working, self-contained booking product with real
+accounts, listings, availability and an owner-side booking flow. No external services, no API
+keys, one command to run.
 
-Our solution: <img width="998" height="553" alt="image" src="https://github.com/user-attachments/assets/6618d3b4-8a0a-4b41-b8ab-7c42ea66955a" />
+> Phase 1 rule from the project brief: anyone can contribute in any stack — if it is good, we
+> merge it. See [Contributing](#contributing) for the branch + PR workflow.
 
-For : Families, community groups,professionals,event organizers,venue owners
+---
 
-WORKING OF THE PLATFORM
+## What it does
 
-<img width="1000" height="562" alt="image" src="https://github.com/user-attachments/assets/7d4199c0-52a3-4e5a-a098-3f76dd4da33a" />
+**For guests**
 
-ROLES AND ACTOR INVOLVEMENTS:
+- Browse every approved venue with photos, capacity, per-slot price and amenities
+- Filter by city, space type, minimum guests, maximum price, amenity and sort order
+- See a 7-day availability grid per venue — morning, afternoon and evening slots
+- Request a slot with guest count and a note to the owner
+- Track requests and bookings in a guest dashboard, cancel when plans change
+- Leave a star rating and a review on any venue
 
-<img width="1000" height="555" alt="image" src="https://github.com/user-attachments/assets/2f606c47-c58d-4d81-94b8-8271ed8ee8ff" />
+**For venue owners**
 
-PROJECT STRUCTURE
+- Publish a listing with photos, description, capacity, price and amenities
+- Every new listing enters a moderation queue before it appears in search
+- Accept or decline booking requests; confirmed bookings block the slot
+- See live listings, pending requests, confirmed bookings and confirmed revenue at a glance
 
+**For moderators**
 
-![Uploading image.png…]()
+- Review the listing queue and approve or reject submissions
+- Platform stats: live venues, pending listings, owner/guest counts, bookings, confirmed GMV
+- Recent booking activity across the marketplace
 
+### Booking rules (enforced server-side)
 
+| Rule | Where |
+| --- | --- |
+| One live booking per venue + date + slot | SQLite partial unique index **and** an explicit check in the action |
+| Slot must be one of the three standard slots | `createBookingAction` |
+| Date must be today or later | `createBookingAction` |
+| Guests must be between 1 and the venue capacity | `createBookingAction` |
+| Only guests (`renter`) can book; only the owning venue's owner can answer a request | `createBookingAction`, `respondToBookingAction` |
+| Only approved venues are visible publicly | `getVenueBySlug` + page guard |
+| Only admins can moderate; only owners can list venues | `requireUser` role checks in pages and actions |
 
+Every mutation is a Next.js server action, so all of the above runs on the server — the UI never
+decides permissions.
 
+---
 
+## Stack
+
+- **Next.js 15** (App Router, React 19, server components + server actions)
+- **TypeScript** in strict mode
+- **SQLite** via `better-sqlite3` — zero setup, file-backed, seeded automatically
+- **Hand-written CSS design system** (`src/app/globals.css`) — no UI framework to fight
+- **scrypt** password hashing and signed, httpOnly session cookies (`node:crypto`)
+
+No third-party accounts, no API keys, nothing to configure to run it locally.
+
+---
+
+## Quick start
+
+```bash
+npm install
+npm run dev
+```
+
+Open <http://127.0.0.1:3000>. The database is created and seeded on first request at
+`data/bookmyvenue.db` (git-ignored).
+
+Other scripts:
+
+```bash
+npm run build       # production build (type checking included)
+npm run start       # serve the production build
+npm run typecheck   # tsc --noEmit
+```
+
+### Demo accounts
+
+Seeded with password `Password123!`
+
+| Role | Email |
+| --- | --- |
+| Guest | `renter@bookmyvenue.com` |
+| Venue owner | `owner@bookmyvenue.com` |
+| Venue owner | `dev@bookmyvenue.com` |
+| Moderator | `admin@bookmyvenue.com` |
+
+The seed also includes six live venues across five cities, two listings waiting in the moderation
+queue, three reviews and two bookings so every dashboard has something in it.
+
+### Try the full loop
+
+1. Sign in as `renter@bookmyvenue.com` → open a venue → request an evening slot.
+2. Sign in as that venue's owner (`owner@bookmyvenue.com` or `dev@bookmyvenue.com`) → **Owner
+   studio** → accept the request.
+3. Sign in as `admin@bookmyvenue.com` → approve a listing from the moderation queue.
+4. Try requesting the same slot twice — the second request is rejected with a clear message.
+
+---
+
+## Project structure
+
+```
+src/
+├── app/
+│   ├── actions.ts              # all server actions (auth, bookings, venues, moderation, reviews)
+│   ├── page.tsx                # marketing home + search
+│   ├── venues/                 # browse + venue detail (availability, booking, reviews)
+│   ├── login/ register/        # auth screens
+│   ├── dashboard/              # guest bookings
+│   ├── owner/                  # owner studio + add-venue form
+│   ├── admin/                  # moderation queue + platform stats
+│   ├── layout.tsx globals.css  # shell and design system
+├── components/                 # header, footer, venue card, status badge
+└── lib/
+    ├── db.ts                   # schema + seed (single source of truth for slots/types/amenities)
+    ├── queries.ts              # read model (venues, bookings, reviews, stats)
+    ├── auth.ts                 # sessions, password verification, role guards
+    ├── password.ts             # scrypt hashing
+    └── format.ts               # INR / date / slot formatting
+public/venues/                  # venue photography shipped with the demo
+data/                           # SQLite database at runtime (git-ignored)
+```
+
+### Data model
+
+```
+users (id, name, email, password_hash, role: renter|owner|admin)
+venues (id, owner_id → users, slug, name, tagline, description, type, city, address,
+        capacity, price_per_slot, amenities JSON, image, status: pending|approved|rejected)
+bookings (id, venue_id, renter_id, date, slot, guests, total, note,
+          status: pending|confirmed|declined|cancelled)
+reviews (id, venue_id, user_id, rating 1–5, comment, UNIQUE(venue_id, user_id))
+```
+
+Slots are fixed blocks: **Morning 9:00–13:00**, **Afternoon 14:00–18:00**, **Evening 19:00–23:00**.
+
+---
+
+## Deployment notes
+
+The app is a single Next.js server with a local SQLite file, so it needs a host with a persistent
+filesystem (a VM, a Docker host, Fly.io with a volume, or a self-managed box).
+
+For a serverless platform, the two swaps are:
+
+1. **Database** — replace `src/lib/db.ts` with a Postgres client (the SQL in `queries.ts` is
+   deliberately conservative; the only SQLite-specific pieces are the partial unique index and
+   `datetime('now')`).
+2. **Uploads** — `createVenueAction` currently writes cover photos to `public/uploads`. On a
+   serverless host, push them to object storage instead.
+
+Set `SESSION_SECRET` in the environment before running in production; the built-in fallback is for
+local development only.
+
+---
+
+## Roadmap
+
+**Phase 1 — MVP (this repo, shipped)**
+
+- [x] Accounts and roles (guest, owner, moderator)
+- [x] Venue listings with moderation
+- [x] Search and filters
+- [x] Slot-based availability and double-booking protection
+- [x] Booking request → owner accept/decline
+- [x] Reviews and ratings
+- [x] Owner and moderator dashboards
+
+**Phase 2 candidates** — tracked as issues in this repository
+
+- Online payments and payouts (currently the flow stops at confirmation)
+- Multi-slot / full-day bookings and recurring availability
+- Cover-photo uploads to object storage instead of the local filesystem
+- Automated tests + CI for the booking rules
+- Email or WhatsApp notifications on request/confirmation
+- Venue editing and calendar blocking for owners
+
+---
+
+## Contributing
+
+Phase 1 accepts contributions in any stack, as long as the result is a solid product.
+
+1. Pick or open an issue describing the change.
+2. Create a feature branch from `main` — `feat/short-name`, `fix/short-name`,
+   `docs/short-name`.
+3. Keep the change reviewable and self-contained; run `npm run build` (or your stack's
+   equivalent) before opening the PR.
+4. Open a PR against `main` with what changed, why, and how you verified it. Do not push to
+   `main` directly.
+5. A moderator reviews and merges.
+
+Conventions used by the MVP: server-side authorization for every mutation, British/Indian English
+copy, INR pricing, and no dead UI — if a button exists, it works.
