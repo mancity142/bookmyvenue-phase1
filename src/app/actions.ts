@@ -11,6 +11,7 @@ import {
   createBookingRequest,
   emailTaken,
   respondToBooking,
+  safeNextPath,
   validateBookingRequest,
   validateRegistration,
 } from "@/lib/rules";
@@ -48,11 +49,22 @@ export async function registerAction(form: FormData) {
     fail("/register", "An account with that email already exists. Try signing in.");
   }
 
-  const result = db
-    .prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)")
-    .run(name, email, hashPassword(password), role);
+  let userId = 0;
+  try {
+    const result = db
+      .prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)")
+      .run(name, email, hashPassword(password), role);
+    userId = Number(result.lastInsertRowid);
+  } catch (error) {
+    // Two signups for the same address can pass the pre-check together; the unique
+    // index is the real guard, and it should not surface as a 500.
+    if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) {
+      fail("/register", "An account with that email already exists. Try signing in.");
+    }
+    throw error;
+  }
 
-  await createSession(Number(result.lastInsertRowid));
+  await createSession(userId);
   redirect(homeFor(role as Role));
 }
 
@@ -65,7 +77,7 @@ export async function loginAction(form: FormData) {
   if (!user) fail(`/login${next ? `?next=${encodeURIComponent(next)}` : ""}`, "Email or password is incorrect.");
 
   await createSession(user.id);
-  redirect(next.startsWith("/") ? next : homeFor(user.role));
+  redirect(safeNextPath(next, homeFor(user.role)));
 }
 
 export async function logoutAction() {
@@ -224,9 +236,10 @@ export async function moderateVenueAction(form: FormData) {
   const decision = text(form, "decision");
   if (decision !== "approve" && decision !== "reject") fail("/admin", "Unknown decision.");
 
-  getDb()
+  const updated = getDb()
     .prepare("UPDATE venues SET status = ? WHERE id = ?")
     .run(decision === "approve" ? "approved" : "rejected", venueId);
+  if (updated.changes === 0) fail("/admin", "That listing was not found.");
 
   revalidatePath("/admin");
   revalidatePath("/venues");
@@ -238,11 +251,19 @@ export async function reviewAction(form: FormData) {
   const slug = text(form, "slug");
   if (!user) redirect(`/login?next=${encodeURIComponent(`/venues/${slug}`)}`);
 
+  if (user.role !== "renter") {
+    fail(`/venues/${slug}`, "Only guest accounts can review a venue.");
+  }
+
   const venueId = Number(text(form, "venueId"));
   const rating = Number(text(form, "rating"));
   const comment = text(form, "comment");
 
-  if (!getVenueById(venueId)) fail("/venues", "That venue no longer exists.");
+  const venue = getVenueById(venueId);
+  if (!venue) fail("/venues", "That venue no longer exists.");
+  if (venue.status !== "approved") {
+    fail(`/venues/${slug}`, "This listing is not open for reviews yet.");
+  }
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) fail(`/venues/${slug}`, "Choose a rating from 1 to 5 stars.");
   if (comment.length < 10) fail(`/venues/${slug}`, "Write at least 10 characters about your experience.");
 

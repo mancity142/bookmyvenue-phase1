@@ -188,6 +188,18 @@ describe("booking request validation", () => {
     if (!result.ok) assert.equal(result.message, "Choose today or a future date.");
   });
 
+  it("rejects days that do not exist on the calendar", () => {
+    for (const date of ["2030-02-31", "2030-04-31", "2030-13-01"]) {
+      const result = validateBookingRequest({ date, slot: "evening", guests: 10 }, venue, NOW);
+      assert.equal(result.ok, false, `date=${date} should be rejected`);
+      if (!result.ok) assert.equal(result.message, "Choose today or a future date.");
+    }
+    assert.equal(
+      validateBookingRequest({ date: "2030-06-30", slot: "evening", guests: 10 }, venue, NOW).ok,
+      true,
+    );
+  });
+
   it("rejects a slot that is not one of the three blocks", () => {
     const result = validateBookingRequest({ date: DATE, slot: "midnight", guests: 10 }, venue, NOW);
     assert.equal(result.ok, false);

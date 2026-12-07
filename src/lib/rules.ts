@@ -13,6 +13,17 @@ function invalid<T>(message: string): Result<T> {
   return { ok: false, message };
 }
 
+/**
+ * Only same-site relative paths are safe to redirect to after signing in.
+ * `//evil.example` and `/\evil.example` both leave the site even though they
+ * start with a slash.
+ */
+export function safeNextPath(value: string | null | undefined, fallback: string): string {
+  if (!value || !value.startsWith("/")) return fallback;
+  if (value.startsWith("//") || value.startsWith("/\\")) return fallback;
+  return value;
+}
+
 export function todayDate(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
@@ -46,12 +57,19 @@ export type BookableVenue = { id: number; capacity: number; price: number; statu
 
 export type BookingDraft = { date: string; slot: string; guests: number };
 
+/** A YYYY-MM-DD string for a day that actually exists (rejects 2030-02-31). */
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 export function validateBookingRequest(
   draft: BookingDraft,
   venue: BookableVenue,
   now: Date = new Date(),
 ): Result<BookingDraft> {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.date) || draft.date < todayDate(now)) {
+  if (!isCalendarDate(draft.date) || draft.date < todayDate(now)) {
     return invalid("Choose today or a future date.");
   }
   if (!isKnownSlot(draft.slot)) return invalid("Choose a valid time slot.");
