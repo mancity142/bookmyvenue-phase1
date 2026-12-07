@@ -134,14 +134,22 @@ export type Booking = {
   venue_price: number;
   renter_name?: string;
   renter_email?: string;
+  /** 25% deposit record, if one was opened when the booking was confirmed. */
+  payment_status: "unpaid" | "authorised" | "paid" | "refunded";
+  deposit: number | null;
+  payment_reference: string | null;
 };
 
 export function getRenterBookings(userId: number): Booking[] {
   return getDb()
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
-              v.city AS venue_city, v.price_per_slot AS venue_price
-       FROM bookings b JOIN venues v ON v.id = b.venue_id
+              v.city AS venue_city, v.price_per_slot AS venue_price,
+              COALESCE(p.status, b.payment_status) AS payment_status,
+              p.amount AS deposit, p.reference AS payment_reference
+       FROM bookings b
+       JOIN venues v ON v.id = b.venue_id
+       LEFT JOIN payments p ON p.booking_id = b.id
        WHERE b.renter_id = ?
        ORDER BY b.date DESC, b.id DESC`,
     )
@@ -160,10 +168,13 @@ export function getOwnerBookings(ownerId: number): Booking[] {
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
               v.city AS venue_city, v.price_per_slot AS venue_price,
-              u.name AS renter_name, u.email AS renter_email
+              u.name AS renter_name, u.email AS renter_email,
+              COALESCE(p.status, b.payment_status) AS payment_status,
+              p.amount AS deposit, p.reference AS payment_reference
        FROM bookings b
        JOIN venues v ON v.id = b.venue_id
        JOIN users u ON u.id = b.renter_id
+       LEFT JOIN payments p ON p.booking_id = b.id
        WHERE v.owner_id = ?
        ORDER BY b.date ASC, b.id DESC`,
     )
@@ -245,10 +256,13 @@ export function getRecentBookings(limit = 8): Booking[] {
   return getDb()
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
-              v.city AS venue_city, v.price_per_slot AS venue_price, u.name AS renter_name
+              v.city AS venue_city, v.price_per_slot AS venue_price, u.name AS renter_name,
+              COALESCE(p.status, b.payment_status) AS payment_status,
+              p.amount AS deposit, p.reference AS payment_reference
        FROM bookings b
        JOIN venues v ON v.id = b.venue_id
        JOIN users u ON u.id = b.renter_id
+       LEFT JOIN payments p ON p.booking_id = b.id
        ORDER BY b.id DESC LIMIT ?`,
     )
     .all(limit) as Booking[];
