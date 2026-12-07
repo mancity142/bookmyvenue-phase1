@@ -13,6 +13,17 @@ function invalid<T>(message: string): Result<T> {
   return { ok: false, message };
 }
 
+/**
+ * Only same-site relative paths are safe to redirect to after signing in.
+ * `//evil.example` and `/\evil.example` both leave the site even though they
+ * start with a slash.
+ */
+export function safeNextPath(value: string | null | undefined, fallback: string): string {
+  if (!value || !value.startsWith("/")) return fallback;
+  if (value.startsWith("//") || value.startsWith("/\\")) return fallback;
+  return value;
+}
+
 export function todayDate(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
 }

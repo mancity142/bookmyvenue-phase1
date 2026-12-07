@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { emailTaken, validateRegistration } from "../src/lib/rules";
+import { emailTaken, safeNextPath, validateRegistration } from "../src/lib/rules";
 import { hashPassword, verifyPassword } from "../src/lib/password";
 import { createFixture } from "./support/fixture";
 
@@ -29,6 +29,19 @@ describe("registration validation", () => {
     const result = validateRegistration({ ...VALID, password: "short" });
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.message, "Password must be at least 8 characters.");
+  });
+});
+
+describe("post-sign-in redirects", () => {
+  it("only follows same-site relative paths", () => {
+    assert.equal(safeNextPath("/venues/the-amber-banquet", "/dashboard"), "/venues/the-amber-banquet");
+    assert.equal(safeNextPath("/dashboard?booked=1", "/dashboard"), "/dashboard?booked=1");
+  });
+
+  it("falls back instead of leaving the site", () => {
+    for (const next of ["", null, undefined, "https://evil.example", "//evil.example", "/\\evil.example"]) {
+      assert.equal(safeNextPath(next, "/dashboard"), "/dashboard", `next=${JSON.stringify(next)}`);
+    }
   });
 });
 

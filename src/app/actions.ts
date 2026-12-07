@@ -11,6 +11,7 @@ import {
   createBookingRequest,
   emailTaken,
   respondToBooking,
+  safeNextPath,
   validateBookingRequest,
   validateRegistration,
 } from "@/lib/rules";
@@ -65,7 +66,7 @@ export async function loginAction(form: FormData) {
   if (!user) fail(`/login${next ? `?next=${encodeURIComponent(next)}` : ""}`, "Email or password is incorrect.");
 
   await createSession(user.id);
-  redirect(next.startsWith("/") ? next : homeFor(user.role));
+  redirect(safeNextPath(next, homeFor(user.role)));
 }
 
 export async function logoutAction() {
