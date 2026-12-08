@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { SLOTS } from "./db";
 import { expireStaleHolds, holdExpiresAt, holdWindowHours } from "./expiry";
 import { notifyBookingRequest } from "./notifications";
-import { refundPayment, settleBookingOnConfirmation } from "./payments";
+import { openDepositOnConfirmation, refundPayment } from "./payments";
 import { slotLockKeys, type SlotLock, type SlotLocker } from "./slots";
 
 /**
@@ -382,8 +382,8 @@ export function respondToBooking(
   db.transaction(() => {
     for (const slot of pending) {
       db.prepare("UPDATE bookings SET status = ? WHERE id = ?").run(status, slot.id);
-      // Accepting a request is the point where each slot's deposit is collected.
-      if (status === "confirmed") settleBookingOnConfirmation(db, slot.id, slot.total);
+      // Accepting a request opens each slot's deposit; the guest then pays it.
+      if (status === "confirmed") openDepositOnConfirmation(db, slot.id, slot.total);
     }
   })();
 

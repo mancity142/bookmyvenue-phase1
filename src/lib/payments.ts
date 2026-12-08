@@ -1,5 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type Database from "better-sqlite3";
+import { cancelPendingPayout, queuePayout } from "./payouts";
 import type { Result } from "./rules";
 
 /**
@@ -148,6 +149,18 @@ export function capturePayment(
       "UPDATE payments SET status = 'paid', paid_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
     ).run(payment.id);
     db.prepare("UPDATE bookings SET payment_status = 'paid' WHERE id = ?").run(payment.booking_id);
+
+    // The venue is owed its share as soon as the deposit is collected.
+    const booking = db
+      .prepare(
+        `SELECT b.total, v.owner_id FROM bookings b
+         JOIN venues v ON v.id = b.venue_id
+         WHERE b.id = ?`,
+      )
+      .get(payment.booking_id) as { total: number; owner_id: number } | undefined;
+    if (booking) {
+      queuePayout(db, payment.booking_id, booking.owner_id, payoutFor(booking.total));
+    }
   })();
 
   return { ok: true, value: { status: "paid", duplicate: false } };
@@ -163,17 +176,18 @@ export function refundPayment(db: Database.Database, bookingId: number): Result<
       "UPDATE payments SET status = 'refunded', updated_at = datetime('now') WHERE id = ?",
     ).run(payment.id);
     db.prepare("UPDATE bookings SET payment_status = 'refunded' WHERE id = ?").run(bookingId);
+    cancelPendingPayout(db, bookingId);
   })();
 
   return { ok: true, value: null };
 }
 
 /**
- * Called when a booking becomes `confirmed`: opens the deposit charge and, for the
- * local demo provider, captures it straight away. Real providers leave it
- * `authorised` until their signed webhook confirms the capture.
+ * Called when a booking becomes `confirmed`: opens the deposit the guest now owes.
+ * The charge stays `authorised` until the guest pays on the checkout page (demo)
+ * or the provider's signed webhook confirms the capture.
  */
-export function settleBookingOnConfirmation(
+export function openDepositOnConfirmation(
   db: Database.Database,
   bookingId: number,
   total: number,
@@ -182,13 +196,9 @@ export function settleBookingOnConfirmation(
   const env = options.env ?? process.env;
   if (!paymentsEnabled(env)) return null;
 
-  const payment = authoriseDeposit(db, bookingId, total, {
+  return authoriseDeposit(db, bookingId, total, {
     provider: options.provider ?? paymentProviderName(env),
   });
-  if (!payment) return null;
-
-  if (payment.provider === "demo") capturePayment(db, payment.reference);
-  return getPaymentForBooking(db, bookingId);
 }
 
 /* --------------------------------------------------------------- webhooks */
@@ -220,6 +230,18 @@ export function signWebhookPayload(rawBody: string, secret: string): string {
   return createHmac("sha256", secret).update(rawBody).digest("hex");
 }
 
+/** Every processed delivery is kept, including replays, so a retry is auditable. */
+function recordPaymentEvent(
+  db: Database.Database,
+  reference: string,
+  type: WebhookEvent["type"],
+  duplicate: boolean,
+): void {
+  db.prepare(
+    "INSERT INTO payment_events (reference, type, duplicate) VALUES (?, ?, ?)",
+  ).run(reference, type, duplicate ? 1 : 0);
+}
+
 export function handleWebhookEvent(
   db: Database.Database,
   event: WebhookEvent,
@@ -227,6 +249,7 @@ export function handleWebhookEvent(
   if (event.type === "payment.succeeded") {
     const captured = capturePayment(db, event.reference);
     if (!captured.ok) return captured;
+    recordPaymentEvent(db, event.reference, event.type, captured.value.duplicate);
     return { ok: true, value: { handled: true, duplicate: captured.value.duplicate } };
   }
 
@@ -235,6 +258,7 @@ export function handleWebhookEvent(
     if (!payment) return { ok: false, message: "That payment was not found." };
     const alreadyRefunded = payment.status === "refunded";
     refundPayment(db, payment.booking_id);
+    recordPaymentEvent(db, event.reference, event.type, alreadyRefunded);
     return { ok: true, value: { handled: true, duplicate: alreadyRefunded } };
   }
 

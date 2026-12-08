@@ -155,6 +155,8 @@ export type BookingGroup = {
   status: Booking["status"];
   payment_status: Booking["payment_status"];
   deposit: number;
+  /** Checkout handle for a deposit that is still due. */
+  payment_reference: string | null;
   note: string;
   created_at: string;
   venue_id: number;
@@ -211,6 +213,7 @@ export function groupBookings(bookings: Booking[]): BookingGroup[] {
       status,
       payment_status: paymentStatus,
       deposit: rows.reduce((sum, row) => sum + (row.deposit ?? 0), 0),
+      payment_reference: ordered.find((row) => row.payment_reference)?.payment_reference ?? null,
       note: first.note,
       created_at: first.created_at,
       venue_id: first.venue_id,

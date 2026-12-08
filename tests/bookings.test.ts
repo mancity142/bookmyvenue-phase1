@@ -430,7 +430,7 @@ describe("multi-slot booking", () => {
       assert.deepEqual(groups[0].slots, ["morning", "evening"]);
       assert.equal(groups[0].total, 84000);
       assert.equal(groups[0].status, "confirmed");
-      assert.equal(groups[0].payment_status, "paid");
+      assert.equal(groups[0].payment_status, "authorised");
       assert.equal(groups[0].deposit, 21000);
 
       const ownerGroups = groupBookings(getOwnerBookings(fixture.maya, fixture.db));

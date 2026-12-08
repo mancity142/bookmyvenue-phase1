@@ -8,7 +8,7 @@ import {
   handleWebhookEvent,
   payoutFor,
   platformFeeFor,
-  settleBookingOnConfirmation,
+  openDepositOnConfirmation,
   signWebhookPayload,
   verifyWebhookSignature,
 } from "../src/lib/payments";
@@ -60,7 +60,7 @@ describe("deposit arithmetic", () => {
 });
 
 describe("deposits on confirmation", () => {
-  it("opens and captures the deposit when an owner accepts a request", () => {
+  it("opens the deposit the guest owes when an owner accepts a request", () => {
     const fixture = createFixture();
     try {
       const bookingId = book(fixture);
@@ -69,13 +69,13 @@ describe("deposits on confirmation", () => {
 
       const payment = getPaymentForBooking(fixture.db, bookingId);
       assert.ok(payment, "a payment row should exist");
-      assert.equal(payment.status, "paid");
+      assert.equal(payment.status, "authorised");
       assert.equal(payment.amount, 10500);
       assert.equal(payment.currency, "INR");
       assert.equal(payment.provider, "demo");
       assert.match(payment.reference, /^demo_[0-9a-f-]{36}$/);
-      assert.ok(payment.paid_at);
-      assert.equal(paymentStatusOf(fixture, bookingId), "paid");
+      assert.equal(payment.paid_at, null);
+      assert.equal(paymentStatusOf(fixture, bookingId), "authorised");
     } finally {
       fixture.close();
     }
@@ -144,8 +144,8 @@ describe("deposits on confirmation", () => {
     const fixture = createFixture();
     try {
       const bookingId = book(fixture);
-      const first = settleBookingOnConfirmation(fixture.db, bookingId, 42000);
-      const second = settleBookingOnConfirmation(fixture.db, bookingId, 42000);
+      const first = openDepositOnConfirmation(fixture.db, bookingId, 42000);
+      const second = openDepositOnConfirmation(fixture.db, bookingId, 42000);
 
       assert.ok(first);
       assert.equal(second?.id, first.id);
@@ -155,7 +155,7 @@ describe("deposits on confirmation", () => {
         .prepare("SELECT COUNT(*) AS n FROM payments WHERE booking_id = ?")
         .get(bookingId) as { n: number };
       assert.equal(count.n, 1);
-      assert.equal(paymentStatusOf(fixture, bookingId), "paid");
+      assert.equal(paymentStatusOf(fixture, bookingId), "authorised");
     } finally {
       fixture.close();
     }
@@ -164,7 +164,7 @@ describe("deposits on confirmation", () => {
   it("keeps the deposit authorised for a real provider until its webhook arrives", () => {
     const fixture = createFixture();
     try {
-      const payment = settleBookingOnConfirmation(fixture.db, book(fixture), 42000, {
+      const payment = openDepositOnConfirmation(fixture.db, book(fixture), 42000, {
         provider: "stripe",
       });
       assert.equal(payment?.status, "authorised");
@@ -180,7 +180,7 @@ describe("capturing and replaying payments", () => {
   it("settles an authorised deposit exactly once", () => {
     const fixture = createFixture();
     try {
-      const payment = settleBookingOnConfirmation(fixture.db, book(fixture), 42000, {
+      const payment = openDepositOnConfirmation(fixture.db, book(fixture), 42000, {
         provider: "stripe",
       });
       assert.ok(payment);
@@ -202,7 +202,7 @@ describe("capturing and replaying payments", () => {
     const fixture = createFixture();
     try {
       const bookingId = book(fixture);
-      const payment = settleBookingOnConfirmation(fixture.db, bookingId, 42000, {
+      const payment = openDepositOnConfirmation(fixture.db, bookingId, 42000, {
         provider: "stripe",
       });
       assert.ok(payment);
@@ -234,7 +234,7 @@ describe("payment webhooks", () => {
   it("captures an authorised deposit from payment.succeeded", () => {
     const fixture = createFixture();
     try {
-      const payment = settleBookingOnConfirmation(fixture.db, book(fixture), 42000, {
+      const payment = openDepositOnConfirmation(fixture.db, book(fixture), 42000, {
         provider: "stripe",
       });
       assert.ok(payment);
@@ -258,7 +258,7 @@ describe("payment webhooks", () => {
     const fixture = createFixture();
     try {
       const bookingId = book(fixture);
-      const payment = settleBookingOnConfirmation(fixture.db, bookingId, 42000, {
+      const payment = openDepositOnConfirmation(fixture.db, bookingId, 42000, {
         provider: "stripe",
       });
       assert.ok(payment);

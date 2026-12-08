@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { formatDate, formatPrice, formatShortDate, slotLabel } from "@/lib/format";
 import { listNotifications, unreadNotificationCount } from "@/lib/notifications";
+import { listPayouts, payoutSummary, type Payout } from "@/lib/payouts";
 import {
   getOwnerBookings,
   getOwnerVenues,
@@ -24,6 +25,19 @@ function one(value: string | string[] | undefined): string {
 
 function slotsLabel(group: BookingGroup): string {
   return group.slots.map(slotLabel).join(" + ");
+}
+
+function payoutForGroup(group: BookingGroup, payouts: Map<number, Payout>) {
+  const rows = group.bookings
+    .map((booking) => payouts.get(booking.id))
+    .filter((payout): payout is Payout => Boolean(payout));
+  const amount = rows.reduce((total, payout) => total + payout.amount, 0);
+  const status = rows.some((payout) => payout.status === "pending")
+    ? "Pending"
+    : rows.some((payout) => payout.status === "paid")
+      ? "Paid out"
+      : "—";
+  return { amount, status };
 }
 
 function depositLabel(group: BookingGroup): string {
@@ -53,6 +67,9 @@ export default async function OwnerPage({ searchParams }: Props) {
   const live = venues.filter((venue) => venue.status === "approved").length;
   const notices = listNotifications(getDb(), user.id);
   const unread = unreadNotificationCount(getDb(), user.id);
+  const payouts = listPayouts(getDb(), user.id);
+  const payoutTotals = payoutSummary(getDb(), user.id);
+  const payoutsByBooking = new Map(payouts.map((payout) => [payout.booking_id, payout]));
 
   return (
     <div className="wrap section">
@@ -107,6 +124,14 @@ export default async function OwnerPage({ searchParams }: Props) {
         <div className="stat">
           <div className="stat__label">Deposits collected</div>
           <div className="stat__value">{formatPrice(deposits)}</div>
+        </div>
+        <div className="stat">
+          <div className="stat__label">Payout pending</div>
+          <div className="stat__value">{formatPrice(payoutTotals.pending)}</div>
+        </div>
+        <div className="stat">
+          <div className="stat__label">Paid out</div>
+          <div className="stat__value">{formatPrice(payoutTotals.paid)}</div>
         </div>
       </div>
 
@@ -283,7 +308,12 @@ export default async function OwnerPage({ searchParams }: Props) {
                       <td className="nowrap">{formatDate(group.date)}</td>
                       <td className="small">{slotsLabel(group)}</td>
                       <td>{group.guests}</td>
-                      <td className="nowrap">{formatPrice(group.total)}</td>
+                      <td className="nowrap">
+                        {formatPrice(payoutForGroup(group, payoutsByBooking).amount)}
+                        <div className="small muted">
+                          {payoutForGroup(group, payoutsByBooking).status}
+                        </div>
+                      </td>
                       <td className="nowrap small">{depositLabel(group)}</td>
                     </tr>
                   ))}
