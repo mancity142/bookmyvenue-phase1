@@ -74,7 +74,12 @@ A request for `morning + evening` on one date:
 5. **Owner answers the group.** Accept/decline applies to every pending row in the booking group.
    Accepting opens a 25% deposit per row; the demo provider captures immediately, a real provider
    waits for a signed `payment.succeeded` webhook.
-6. **Cancel.** Cancelling any row cancels the whole live group and refunds each collected deposit.
+6. **Expire.** A pending request carries an `expires_at` deadline (48 hours by default).
+   `expireStaleHolds` in `src/lib/expiry.ts` moves every past-due row of a request to `expired`,
+   which the partial unique index ignores, so the slot is free again; any deposit collected
+   against those rows is refunded. It runs before every booking attempt, on both dashboard reads,
+   and from `npm run expire-holds` for a scheduler.
+7. **Cancel.** Cancelling any row cancels the whole live group and refunds each collected deposit.
 
 Rows are grouped by `bookings.group_id`; each row is one slot, priced per slot. That keeps the
 existing unique index and per-slot payments intact while letting a request cover several slots.
@@ -142,8 +147,9 @@ venues             id, owner_id → users, slug UNIQUE, name, tagline, descripti
                    address, capacity, price_per_slot, amenities JSON, image,
                    latitude, longitude, status: pending|approved|rejected
 bookings           id, venue_id → venues, renter_id → users, date, slot, guests, total,
-                   group_id, status: pending|confirmed|declined|cancelled,
-                   payment_status: unpaid|authorised|paid|refunded, note
+                   group_id, status: pending|confirmed|declined|cancelled|expired,
+                   payment_status: unpaid|authorised|paid|refunded, note,
+                   expires_at (UTC deadline for a live hold; null once confirmed)
 payments           id, booking_id UNIQUE → bookings, provider, reference UNIQUE, amount,
                    currency, status: authorised|paid|refunded|failed, paid_at
 idempotency_keys   key + user_id (PK), endpoint, request_hash, status, status_code, response
@@ -155,11 +161,17 @@ Indexes that carry weight:
 - `bookings_live_slot` — partial unique index on `(venue_id, date, slot)` where the status is
   `pending` or `confirmed`. Double booking is impossible at the storage layer.
 - `bookings_group` — groups rows created by one request.
+- `bookings_hold_expiry` — partial index on `expires_at` where `status = 'pending'`, so the
+  sweeper scans only live holds.
 - `payments.reference` — webhook idempotency key.
 - `idempotency_keys (key, user_id)` — booking API replays.
 
-Migrations are additive and run on boot: `ensureColumn` adds `payment_status`, `group_id` and the
-venue coordinates to databases created before each feature, then backfills legacy rows.
+Migrations run on boot. `ensureColumn` adds `payment_status`, `group_id` and the venue coordinates
+to databases created before each feature and backfills legacy rows. Hold expiry needed a new value
+in the `bookings.status` CHECK constraint, which SQLite cannot alter in place, so `applySchema`
+rebuilds that table inside one transaction (`migrateBookingSchema`): same ids, same rows, same
+references from `payments`, then it recreates the indexes and backfills `expires_at` from
+`created_at`. The rebuild uses the same DDL as a fresh database, so the two cannot drift apart.
 
 ---
 
@@ -198,6 +210,7 @@ cities and coordinates are real places.
 | `PAYMENTS_ENABLED`, `PAYMENT_PROVIDER`, `PAYMENT_WEBHOOK_SECRET` | no / webhooks | Deposit slice |
 | `S3_*` | no | Cover-photo uploads |
 | `GEOCODING_ENABLED` | no | `false` skips Nominatim when creating a listing |
+| `BOOKING_HOLD_HOURS` | no | How long a pending request holds its slots, in hours; defaults to `48` |
 
 See `.env.example`.
 
@@ -205,11 +218,12 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 97 tests over 11 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 114 tests over 30 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, uploads (local HTTP stub), and
-moderation visibility.
+moderation visibility, and hold expiry (deadlines, whole-group release, deposits refunded once, and
+the table rebuild against a pre-expiry database).
 
 Not covered automatically: a live Redis server (the adapter is unit-tested with a stub and the
 in-memory client; point `REDIS_URL` at Redis for an integration run), the public Nominatim endpoint,
