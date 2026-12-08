@@ -6,10 +6,11 @@
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
     "start": "next start --hostname 127.0.0.1",
-    "test": "node --import tsx --test tests/accounts.test.ts tests/bookings.test.ts tests/expiry.test.ts tests/geo.test.ts tests/idempotency.test.ts tests/moderation.test.ts tests/notifications.test.ts tests/payments.test.ts tests/slots.test.ts tests/storage.test.ts",
+    "test": "node --import tsx --test tests/accounts.test.ts tests/bookings.test.ts tests/expiry.test.ts tests/gateway.test.ts tests/geo.test.ts tests/idempotency.test.ts tests/moderation.test.ts tests/notifications.test.ts tests/payments.test.ts tests/slots.test.ts tests/storage.test.ts",
     "typecheck": "tsc --noEmit",
     "expire-holds": "node --import tsx scripts/expire-holds.ts",
-    "notify": "node --import tsx scripts/notify.ts"
+    "notify": "node --import tsx scripts/notify.ts",
+    "payouts": "node --import tsx scripts/payouts.ts"
   },
   "dependencies": {
     "aws4fetch": "^1.0.20",
