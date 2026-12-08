@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { hashPassword } from "./password";
-import { depositFor } from "./payments";
+import { depositFor, payoutFor } from "./payments";
 import { backfillRequestNotifications } from "./notifications";
 
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -98,6 +98,34 @@ export function applySchema(db: Database.Database) {
     );
 
     CREATE INDEX IF NOT EXISTS payments_booking ON payments (booking_id);
+
+    -- What the platform owes each venue once a deposit is collected. One row per
+    -- booking; a refund cancels the pending row.
+    CREATE TABLE IF NOT EXISTS payouts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      booking_id INTEGER NOT NULL UNIQUE REFERENCES bookings(id) ON DELETE CASCADE,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      amount INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'paid', 'cancelled')),
+      reference TEXT UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      paid_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS payouts_owner ON payouts (owner_id, status);
+
+    -- Append-only audit of processed payment deliveries, including replays.
+    CREATE TABLE IF NOT EXISTS payment_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reference TEXT NOT NULL,
+      type TEXT NOT NULL,
+      duplicate INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS payment_events_reference
+      ON payment_events (reference, id);
 
     -- Exactly-once booking API: the caller's Idempotency-Key and a hash of the body
     -- decide between a replay and a conflicting reuse of the same key.
@@ -547,6 +575,10 @@ function seed(db: Database.Database) {
      VALUES (?, 'demo', 'demo_seed_skyline', ?, 'paid', datetime('now'))`,
   ).run(skylineBooking, depositFor(18500));
   db.prepare("UPDATE bookings SET payment_status = 'paid' WHERE id = ?").run(skylineBooking);
+  db.prepare(
+    `INSERT INTO payouts (booking_id, owner_id, amount, status, reference, paid_at)
+     VALUES (?, (SELECT owner_id FROM venues WHERE id = ?), ?, 'paid', 'demo_payout_seed', datetime('now'))`,
+  ).run(skylineBooking, venueIds.get("skyline-rooftop"), payoutFor(18500));
 }
 
 /** Fills in the demo coordinates on databases seeded before maps shipped. */
