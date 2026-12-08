@@ -78,31 +78,7 @@ export function applySchema(db: Database.Database) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    CREATE TABLE IF NOT EXISTS bookings (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
-      renter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      date TEXT NOT NULL,
-      slot TEXT NOT NULL,
-      guests INTEGER NOT NULL,
-      total INTEGER NOT NULL,
-      -- Rows created by one request (one or more slots on the same date) share a group.
-      group_id TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'confirmed', 'declined', 'cancelled')),
-      payment_status TEXT NOT NULL DEFAULT 'unpaid'
-        CHECK (payment_status IN ('unpaid', 'authorised', 'paid', 'refunded')),
-      note TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    -- A venue can only be held by one live booking per date + slot.
-    CREATE UNIQUE INDEX IF NOT EXISTS bookings_live_slot
-      ON bookings (venue_id, date, slot)
-      WHERE status IN ('pending', 'confirmed');
-
-    CREATE INDEX IF NOT EXISTS bookings_renter ON bookings (renter_id);
-    CREATE INDEX IF NOT EXISTS bookings_venue ON bookings (venue_id);
+    ${bookingsTableSql()}
 
     -- One deposit per booking. reference is the provider's handle for the charge and the
     -- idempotency key for webhook deliveries.
@@ -159,11 +135,124 @@ export function applySchema(db: Database.Database) {
   // Multi-slot bookings group their rows; older rows become single-row groups.
   ensureColumn(db, "bookings", "group_id", "TEXT NOT NULL DEFAULT ''");
   db.exec("UPDATE bookings SET group_id = 'legacy-' || id WHERE group_id = ''");
-  db.exec("CREATE INDEX IF NOT EXISTS bookings_group ON bookings (group_id)");
+
+  // Hold expiry adds a status value, which SQLite only accepts by rebuilding the
+  // table. The rebuild carries the payment_status and group_id columns added above.
+  migrateBookingSchema(db);
+  backfillHoldExpiry(db);
+  createBookingIndexes(db);
 
   // Location data is optional so existing listings keep working without it.
   ensureColumn(db, "venues", "latitude", "REAL");
   ensureColumn(db, "venues", "longitude", "REAL");
+}
+
+/**
+ * The current `bookings` definition. The hold-expiry migration rebuilds the table
+ * from this same text, so a fresh database and a migrated one cannot drift apart.
+ */
+function bookingsTableSql(name = "bookings"): string {
+  return `
+    CREATE TABLE IF NOT EXISTS ${name} (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
+      renter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      slot TEXT NOT NULL,
+      guests INTEGER NOT NULL,
+      total INTEGER NOT NULL,
+      -- Rows created by one request (one or more slots on the same date) share a group.
+      group_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'confirmed', 'declined', 'cancelled', 'expired')),
+      payment_status TEXT NOT NULL DEFAULT 'unpaid'
+        CHECK (payment_status IN ('unpaid', 'authorised', 'paid', 'refunded')),
+      note TEXT NOT NULL DEFAULT '',
+      -- A pending request holds its slot only until this UTC timestamp.
+      expires_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `;
+}
+
+/** Columns copied by the rebuild; `expires_at` is added separately with a default. */
+const BOOKING_COLUMNS = [
+  "id",
+  "venue_id",
+  "renter_id",
+  "date",
+  "slot",
+  "guests",
+  "total",
+  "group_id",
+  "status",
+  "payment_status",
+  "note",
+  "created_at",
+] as const;
+
+function createBookingIndexes(db: Database.Database) {
+  db.exec(`
+    -- A venue can only be held by one live booking per date + slot.
+    CREATE UNIQUE INDEX IF NOT EXISTS bookings_live_slot
+      ON bookings (venue_id, date, slot)
+      WHERE status IN ('pending', 'confirmed');
+
+    CREATE INDEX IF NOT EXISTS bookings_renter ON bookings (renter_id);
+    CREATE INDEX IF NOT EXISTS bookings_venue ON bookings (venue_id);
+    CREATE INDEX IF NOT EXISTS bookings_group ON bookings (group_id);
+
+    -- The sweeper only scans live holds, in deadline order.
+    CREATE INDEX IF NOT EXISTS bookings_hold_expiry
+      ON bookings (expires_at)
+      WHERE status = 'pending';
+  `);
+}
+
+/**
+ * Adds the `expired` status to databases created before hold expiry shipped.
+ * SQLite cannot edit a CHECK constraint in place, so the table is rebuilt inside a
+ * single transaction: same ids, same rows, same references from `payments`.
+ */
+function migrateBookingSchema(db: Database.Database) {
+  const current = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bookings'")
+    .get() as { sql: string } | undefined;
+  if (!current || current.sql.includes("'expired'")) return;
+
+  const present = new Set(
+    (db.prepare("PRAGMA table_info(bookings)").all() as { name: string }[]).map(
+      (column) => column.name,
+    ),
+  );
+  const carried = BOOKING_COLUMNS.filter((column) => present.has(column));
+  const expiresAt = present.has("expires_at")
+    ? "expires_at"
+    : "CASE WHEN status = 'pending' THEN datetime(created_at, '+48 hours') ELSE NULL END";
+
+  // Foreign keys are enforced on this connection, so they must be off while the
+  // referencing table is dropped and the rebuilt one takes its name.
+  db.pragma("foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(bookingsTableSql("bookings_new").replace("IF NOT EXISTS ", ""));
+      db.exec(
+        `INSERT INTO bookings_new (${carried.join(", ")}, expires_at)
+         SELECT ${carried.join(", ")}, ${expiresAt} FROM bookings`,
+      );
+      db.exec("DROP TABLE bookings");
+      db.exec("ALTER TABLE bookings_new RENAME TO bookings");
+    })();
+  } finally {
+    db.pragma("foreign_keys = ON");
+  }
+}
+
+/** Legacy pending rows inherit the default hold window from their creation time. */
+function backfillHoldExpiry(db: Database.Database) {
+  db.exec(
+    "UPDATE bookings SET expires_at = datetime(created_at, '+48 hours') WHERE status = 'pending' AND expires_at IS NULL",
+  );
 }
 
 function ensureColumn(db: Database.Database, table: string, column: string, definition: string) {
@@ -450,6 +539,7 @@ export function getDb(): Database.Database {
   const db = new Database(DB_PATH);
   applySchema(db);
   seed(db);
+  backfillHoldExpiry(db);
   backfillCoordinates(db);
 
   globalThis.__bmvDb = db;

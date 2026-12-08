@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { SLOTS } from "./db";
+import { expireStaleHolds, holdExpiresAt, holdWindowHours } from "./expiry";
 import { refundPayment, settleBookingOnConfirmation } from "./payments";
 import { slotLockKeys, type SlotLock, type SlotLocker } from "./slots";
 
@@ -115,14 +116,17 @@ export function createBookingRequest(
   db: Database.Database,
   booking: NewBooking,
 ): Result<number> {
+  // A stale hold must not block the slot this request is asking for.
+  expireStaleHolds(db);
+
   if (findSlotClash(db, booking.venueId, booking.date, booking.slot)) {
     return invalid("That slot was just taken. Please pick another one.");
   }
 
   const result = db
     .prepare(
-      `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+      `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
        ON CONFLICT DO NOTHING`,
     )
     .run(
@@ -134,6 +138,7 @@ export function createBookingRequest(
       booking.total,
       randomUUID(),
       (booking.note ?? "").slice(0, 500),
+      holdExpiresAt(new Date(), holdWindowHours()),
     );
 
   if (result.changes === 0) {
@@ -213,6 +218,9 @@ export async function createBookingGroup(
   const slots = normaliseSlots(input.slots);
   if (!slots) return invalid("Choose at least one time slot.");
 
+  // Free holds that ran out before deciding whether these slots are still taken.
+  expireStaleHolds(db);
+
   for (const slot of slots) {
     if (findSlotClash(db, input.venueId, input.date, slot)) {
       return invalid("That slot was just taken. Please pick another one.");
@@ -232,9 +240,10 @@ export async function createBookingGroup(
 
   try {
     const groupId = randomUUID();
+    const expiresAt = holdExpiresAt(new Date(), holdWindowHours());
     const insert = db.prepare(
-      `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+      `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
        ON CONFLICT DO NOTHING`,
     );
 
@@ -252,6 +261,7 @@ export async function createBookingGroup(
             input.price,
             groupId,
             (input.note ?? "").slice(0, 500),
+            expiresAt,
           );
           if (result.changes === 0) throw new SlotTakenError();
           ids.push(Number(result.lastInsertRowid));
@@ -324,6 +334,9 @@ export function respondToBooking(
   decision: "accept" | "decline",
 ): Result<"confirmed" | "declined"> {
   const status = decision === "accept" ? "confirmed" : "declined";
+
+  // An unanswered request that ran out of time is not answerable any more.
+  expireStaleHolds(db);
 
   const row = db
     .prepare(

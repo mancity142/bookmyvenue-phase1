@@ -3,6 +3,7 @@ const LABELS: Record<string, string> = {
   confirmed: "Confirmed",
   declined: "Declined",
   cancelled: "Cancelled",
+  expired: "Expired",
   approved: "Live",
   rejected: "Rejected",
 };

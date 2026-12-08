@@ -50,6 +50,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 | Only approved venues are visible publicly | `getVenueBySlug` + page guard |
 | Only admins can moderate; only owners can list venues | `requireUser` role checks in pages and actions |
 | One request holds 1–3 distinct slots on one date; the rows share a group and settle together | `validateSlotBooking`, `createBookingGroup` |
+| An unanswered request holds its slots only for a window (48h by default), then expires and frees them | `src/lib/expiry.ts` |
 | Retrying `POST /api/bookings` with the same `Idempotency-Key` returns the original booking | `src/lib/idempotency.ts` |
 | Concurrent requests for a slot are serialised by a Redis lock before the insert | `src/lib/slots.ts` |
 

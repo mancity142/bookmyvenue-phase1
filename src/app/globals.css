@@ -633,7 +633,8 @@ textarea {
   color: var(--danger);
 }
 
-.badge--cancelled {
+.badge--cancelled,
+.badge--expired {
   background: #ecebe6;
   color: #6b6b64;
 }
