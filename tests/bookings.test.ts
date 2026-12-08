@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   cancelBooking,
+  createBookingGroup,
   createBookingRequest,
   findSlotClash,
   respondToBooking,
   validateBookingRequest,
+  validateSlotBooking,
 } from "../src/lib/rules";
+import { groupBookings, getRenterBookings, getOwnerBookings } from "../src/lib/queries";
+import { MemoryCacheClient, createSlotLocker } from "../src/lib/slots";
 import { createFixture, type Fixture } from "./support/fixture";
 
 const DATE = "2030-05-14";
@@ -215,6 +219,225 @@ describe("booking request validation", () => {
       }
     }
     assert.equal(validateBookingRequest({ date: DATE, slot: "evening", guests: 100 }, venue, NOW).ok, true);
+  });
+});
+
+describe("multi-slot booking", () => {
+  const venue = { id: 1, capacity: 100, price: 42000, status: "approved" };
+
+  it("accepts one to three distinct slots on a single date", () => {
+    const result = validateSlotBooking(
+      { date: DATE, slots: ["morning", "evening", "morning"], guests: 10 },
+      venue,
+      NOW,
+    );
+    assert.equal(result.ok, true);
+    if (result.ok) assert.deepEqual(result.value.slots, ["morning", "evening"]);
+
+    assert.equal(validateSlotBooking({ date: DATE, slots: [], guests: 10 }, venue, NOW).ok, false);
+    assert.equal(
+      validateSlotBooking({ date: DATE, slots: ["midnight"], guests: 10 }, venue, NOW).ok,
+      false,
+    );
+  });
+
+  it("creates one row per slot with a shared group and per-slot pricing", async () => {
+    const fixture = createFixture();
+    try {
+      const result = await createBookingGroup(fixture.db, {
+        venueId: fixture.banquet,
+        renterId: fixture.riya,
+        date: DATE,
+        slots: ["morning", "evening"],
+        guests: 40,
+        price: 42000,
+        note: "Wedding",
+      });
+
+      assert.equal(result.ok, true);
+      if (!result.ok) return;
+      assert.equal(result.value.bookingIds.length, 2);
+      assert.equal(result.value.total, 84000);
+
+      const rows = fixture.db
+        .prepare("SELECT slot, total, group_id, status FROM bookings ORDER BY slot")
+        .all() as { slot: string; total: number; group_id: string; status: string }[];
+      assert.equal(rows.length, 2);
+      assert.equal(rows[0].group_id, result.value.groupId);
+      assert.equal(rows[1].group_id, result.value.groupId);
+      assert.ok(rows.every((row) => row.total === 42000 && row.status === "pending"));
+      assert.equal(findSlotClash(fixture.db, fixture.banquet, DATE, "morning"), result.value.bookingIds[0]);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("holds nothing when one of the requested slots is already taken", async () => {
+    const fixture = createFixture();
+    try {
+      assert.equal(book(fixture).ok, true);
+
+      const result = await createBookingGroup(fixture.db, {
+        venueId: fixture.banquet,
+        renterId: fixture.riya,
+        date: DATE,
+        slots: ["morning", "evening"],
+        guests: 20,
+        price: 42000,
+      });
+      assert.equal(result.ok, false);
+      assert.equal(findSlotClash(fixture.db, fixture.banquet, DATE, "morning"), null);
+      assert.equal(
+        (fixture.db.prepare("SELECT COUNT(*) AS n FROM bookings").get() as { n: number }).n,
+        1,
+      );
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("uses and releases the slot lock around the transaction", async () => {
+    const fixture = createFixture();
+    const client = new MemoryCacheClient();
+    const locker = createSlotLocker({ client });
+    try {
+      const input = {
+        venueId: fixture.banquet,
+        renterId: fixture.riya,
+        date: DATE,
+        slots: ["morning", "afternoon"],
+        guests: 30,
+        price: 42000,
+      };
+
+      const result = await createBookingGroup(fixture.db, input, { locker });
+      assert.equal(result.ok, true, "locker must not leave its own locks behind");
+
+      const retry = await createBookingGroup(fixture.db, { ...input, renterId: fixture.arjun }, { locker });
+      assert.equal(retry.ok, false);
+
+      const free = await locker.acquire([
+        `lock:${fixture.banquet}:${DATE}:morning`,
+        `lock:${fixture.banquet}:${DATE}:afternoon`,
+      ]);
+      assert.ok(free, "the failed attempt must not leave the slots locked");
+      await locker.release(free);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("refuses when another request holds the slot lock", async () => {
+    const fixture = createFixture();
+    const locker = createSlotLocker({ client: new MemoryCacheClient() });
+    const held = await locker.acquire([`lock:${fixture.banquet}:${DATE}:evening`]);
+    assert.ok(held);
+    try {
+      const result = await createBookingGroup(
+        fixture.db,
+        {
+          venueId: fixture.banquet,
+          renterId: fixture.riya,
+          date: DATE,
+          slots: ["evening"],
+          guests: 10,
+          price: 42000,
+        },
+        { locker },
+      );
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.match(result.message, /being booked right now/);
+    } finally {
+      await locker.release(held);
+      fixture.close();
+    }
+  });
+
+  it("cancels and refunds every slot in the group", async () => {
+    const fixture = createFixture();
+    try {
+      const created = await createBookingGroup(fixture.db, {
+        venueId: fixture.banquet,
+        renterId: fixture.riya,
+        date: DATE,
+        slots: ["morning", "afternoon"],
+        guests: 30,
+        price: 42000,
+      });
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
+
+      assert.equal(respondToBooking(fixture.db, created.value.bookingIds[0], fixture.maya, "accept").ok, true);
+      assert.equal(cancelBooking(fixture.db, created.value.bookingIds[0], fixture.riya).ok, true);
+
+      const rows = fixture.db
+        .prepare("SELECT status, payment_status FROM bookings WHERE group_id = ?")
+        .all(created.value.groupId) as { status: string; payment_status: string }[];
+      assert.equal(rows.length, 2);
+      assert.ok(rows.every((row) => row.status === "cancelled" && row.payment_status === "refunded"));
+      assert.equal(findSlotClash(fixture.db, fixture.banquet, DATE, "morning"), null);
+      assert.equal(findSlotClash(fixture.db, fixture.banquet, DATE, "afternoon"), null);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("answers the whole group once", async () => {
+    const fixture = createFixture();
+    try {
+      const created = await createBookingGroup(fixture.db, {
+        venueId: fixture.banquet,
+        renterId: fixture.riya,
+        date: DATE,
+        slots: ["morning", "evening"],
+        guests: 30,
+        price: 42000,
+      });
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
+
+      assert.equal(respondToBooking(fixture.db, created.value.bookingIds[0], fixture.maya, "accept").ok, true);
+      const rows = fixture.db
+        .prepare("SELECT status FROM bookings WHERE group_id = ?")
+        .all(created.value.groupId) as { status: string }[];
+      assert.ok(rows.every((row) => row.status === "confirmed"));
+
+      const again = respondToBooking(fixture.db, created.value.bookingIds[0], fixture.maya, "decline");
+      assert.equal(again.ok, false);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("groups dashboard rows back into one request", async () => {
+    const fixture = createFixture();
+    try {
+      const created = await createBookingGroup(fixture.db, {
+        venueId: fixture.banquet,
+        renterId: fixture.riya,
+        date: DATE,
+        slots: ["morning", "evening"],
+        guests: 30,
+        price: 42000,
+      });
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
+      assert.equal(respondToBooking(fixture.db, created.value.bookingIds[0], fixture.maya, "accept").ok, true);
+
+      const groups = groupBookings(getRenterBookings(fixture.riya, fixture.db));
+      assert.equal(groups.length, 1);
+      assert.equal(groups[0].id, created.value.groupId);
+      assert.deepEqual(groups[0].slots, ["morning", "evening"]);
+      assert.equal(groups[0].total, 84000);
+      assert.equal(groups[0].status, "confirmed");
+      assert.equal(groups[0].payment_status, "paid");
+      assert.equal(groups[0].deposit, 21000);
+
+      const ownerGroups = groupBookings(getOwnerBookings(fixture.maya, fixture.db));
+      assert.equal(ownerGroups[0].renter_name, "Riya Nair");
+    } finally {
+      fixture.close();
+    }
   });
 });
 
