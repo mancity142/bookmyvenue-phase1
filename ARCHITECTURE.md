@@ -79,10 +79,36 @@ A request for `morning + evening` on one date:
    which the partial unique index ignores, so the slot is free again; any deposit collected
    against those rows is refunded. It runs before every booking attempt, on both dashboard reads,
    and from `npm run expire-holds` for a scheduler.
-7. **Cancel.** Cancelling any row cancels the whole live group and refunds each collected deposit.
+7. **Notify.** The same transaction that writes the holds inserts one `notifications` row for
+   the venue's owner, keyed by the booking group. The owner studio reads it immediately with an
+   unread count; `npm run notify` delivers it over `NOTIFY_WEBHOOK_URL` (or to stdout) and marks
+   it `sent`. See section 3a.
+8. **Cancel.** Cancelling any row cancels the whole live group and refunds each collected deposit.
 
 Rows are grouped by `bookings.group_id`; each row is one slot, priced per slot. That keeps the
 existing unique index and per-slot payments intact while letting a request cover several slots.
+
+### 3a. Notification outbox
+
+`src/lib/notifications.ts` owns the queue. A row carries the recipient, event kind, a dedupe
+key (the booking group), rendered subject/body, an `action_url`, delivery state, attempt count
+and timestamps. `(user_id, kind, dedupe_key)` is unique, so queueing the same event twice is a
+no-op — which is what lets the boot backfill and retried requests stay safe.
+
+The write happens inside the booking transaction: either the request and its notification both
+exist, or neither does. Delivery is separate and idempotent by state, not by timer:
+
+- `pendingNotifications` selects rows in id order; each row is claimed by an `UPDATE … WHERE
+  status = 'pending'` when it is marked `sent`, so two overlapping runs cannot deliver it twice.
+- A transport error records `last_error`, increments `attempts` and leaves the row `pending` for
+  the next run; after five attempts it is parked as `failed`.
+- `outboxTransport` picks the channel from `NOTIFY_WEBHOOK_URL` (JSON POST) and otherwise prints
+  to stdout, so the app needs no email credentials to run.
+- `backfillRequestNotifications` queues one row per pending group that has none, so an existing
+  install and the demo seed fill the owner inbox without replaying a booking.
+
+Read state (`read_at`) is separate from delivery state: the inbox is the owner's copy, while
+`sent_at` records the outbound channel. `unreadNotificationCount` drives the studio badge.
 
 ---
 
@@ -153,6 +179,9 @@ bookings           id, venue_id → venues, renter_id → users, date, slot, gue
 payments           id, booking_id UNIQUE → bookings, provider, reference UNIQUE, amount,
                    currency, status: authorised|paid|refunded|failed, paid_at
 idempotency_keys   key + user_id (PK), endpoint, request_hash, status, status_code, response
+notifications      id, user_id → users, kind, dedupe_key, subject, body, action_url,
+                   status: pending|sent|failed, attempts, last_error, created_at,
+                   sent_at, read_at, UNIQUE(user_id, kind, dedupe_key)
 reviews            id, venue_id, user_id, rating 1–5, comment, UNIQUE(venue_id, user_id)
 ```
 
@@ -163,6 +192,8 @@ Indexes that carry weight:
 - `bookings_group` — groups rows created by one request.
 - `bookings_hold_expiry` — partial index on `expires_at` where `status = 'pending'`, so the
   sweeper scans only live holds.
+- `notifications_outbox` — `(status, id)`, the delivery run's queue order.
+- `notifications_unread` — partial index on `user_id` where `read_at IS NULL`, for the badge.
 - `payments.reference` — webhook idempotency key.
 - `idempotency_keys (key, user_id)` — booking API replays.
 
@@ -211,6 +242,7 @@ cities and coordinates are real places.
 | `S3_*` | no | Cover-photo uploads |
 | `GEOCODING_ENABLED` | no | `false` skips Nominatim when creating a listing |
 | `BOOKING_HOLD_HOURS` | no | How long a pending request holds its slots, in hours; defaults to `48` |
+| `NOTIFY_WEBHOOK_URL` | no | HTTP endpoint that receives one JSON notification per delivery; unset prints instead |
 
 See `.env.example`.
 
@@ -218,12 +250,13 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 114 tests over 30 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 122 tests over 31 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
-geo maths and geocoding fallbacks, deposits and webhook replay, uploads (local HTTP stub), and
-moderation visibility, and hold expiry (deadlines, whole-group release, deposits refunded once, and
-the table rebuild against a pre-expiry database).
+geo maths and geocoding fallbacks, deposits and webhook replay, uploads (local HTTP stub),
+moderation visibility, hold expiry (deadlines, whole-group release, deposits refunded once, and
+the table rebuild against a pre-expiry database), and notifications (one row per request, owner
+only, per-user read state, once-only delivery, retries and the attempt limit, boot backfill).
 
 Not covered automatically: a live Redis server (the adapter is unit-tested with a stub and the
 in-memory client; point `REDIS_URL` at Redis for an integration run), the public Nominatim endpoint,
