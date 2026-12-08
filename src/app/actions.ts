@@ -8,15 +8,13 @@ import { hashPassword } from "@/lib/password";
 import { getVenueById } from "@/lib/queries";
 import {
   cancelBooking,
-  createBookingGroup,
+  createBookingRequest,
   emailTaken,
   respondToBooking,
   safeNextPath,
+  validateBookingRequest,
   validateRegistration,
-  validateSlotBooking,
 } from "@/lib/rules";
-import { cityCentre, geocodeVenueAddress } from "@/lib/geo";
-import { availabilityKey, slotLocker } from "@/lib/slots";
 import { uploadVenuePhoto } from "@/lib/storage";
 
 function text(form: FormData, key: string): string {
@@ -97,29 +95,24 @@ export async function createBookingAction(form: FormData) {
   if (!venue || venue.status !== "approved") fail("/venues", "That venue is not available for booking.");
 
   const date = text(form, "date");
-  const slots = form.getAll("slots").filter((value): value is string => typeof value === "string");
+  const slot = text(form, "slot");
   const guests = Number(text(form, "guests"));
 
-  const validation = validateSlotBooking({ date, slots, guests }, venue);
+  const validation = validateBookingRequest({ date, slot, guests }, venue);
   if (!validation.ok) fail(`/venues/${slug}`, validation.message);
 
   const db = getDb();
-  const created = await createBookingGroup(
-    db,
-    {
-      venueId: venue.id,
-      renterId: user.id,
-      date: validation.value.date,
-      slots: validation.value.slots,
-      guests: validation.value.guests,
-      price: venue.price,
-      note: text(form, "note"),
-    },
-    { locker: slotLocker() },
-  );
+  const created = createBookingRequest(db, {
+    venueId: venue.id,
+    renterId: user.id,
+    date,
+    slot,
+    guests,
+    total: venue.price,
+    note: text(form, "note"),
+  });
   if (!created.ok) fail(`/venues/${slug}?date=${date}`, created.message);
 
-  await slotLocker().forget(availabilityKey(venue.id, created.value.date));
   revalidatePath("/dashboard");
   revalidatePath("/owner");
   redirect("/dashboard?booked=1");
@@ -202,9 +195,6 @@ export async function createVenueAction(form: FormData) {
   const uploaded = await saveUpload(form.get("photo") as File | null);
   const image = uploaded ?? FALLBACK_IMAGES[type] ?? "/venues/community-hall.jpg";
 
-  // Best-effort geocoding; a listing never fails because the map service is down.
-  const point = (await geocodeVenueAddress({ address, city })) ?? cityCentre(city);
-
   const db = getDb();
   let slug = slugify(name);
   const taken = db.prepare("SELECT 1 FROM venues WHERE slug = ?");
@@ -216,8 +206,8 @@ export async function createVenueAction(form: FormData) {
 
   db.prepare(
     `INSERT INTO venues (owner_id, slug, name, tagline, description, type, city, address,
-                        capacity, price_per_slot, amenities, image, latitude, longitude, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+                        capacity, price_per_slot, amenities, image, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
   ).run(
     user.id,
     slug,
@@ -231,8 +221,6 @@ export async function createVenueAction(form: FormData) {
     Math.round(price),
     JSON.stringify(amenities),
     image,
-    point?.latitude ?? null,
-    point?.longitude ?? null,
   );
 
   revalidatePath("/owner");
