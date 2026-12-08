@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { getDb, SLOTS } from "./db";
+import { expireStaleHolds } from "./expiry";
 
 export type Venue = {
   id: number;
@@ -125,7 +126,7 @@ export type Booking = {
   slot: string;
   guests: number;
   total: number;
-  status: "pending" | "confirmed" | "declined" | "cancelled";
+  status: "pending" | "confirmed" | "declined" | "cancelled" | "expired";
   note: string;
   created_at: string;
   venue_id: number;
@@ -225,7 +226,10 @@ export function groupBookings(bookings: Booking[]): BookingGroup[] {
 };
 
 export function getRenterBookings(userId: number, database?: Database.Database): Booking[] {
-  return (database ?? getDb())
+  const db = database ?? getDb();
+  // Keep dashboards honest: an unanswered request past its deadline reads `expired`.
+  expireStaleHolds(db);
+  return db
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
               v.city AS venue_city, v.price_per_slot AS venue_price,
@@ -248,7 +252,9 @@ export function getOwnerVenues(ownerId: number): Venue[] {
 }
 
 export function getOwnerBookings(ownerId: number, database?: Database.Database): Booking[] {
-  return (database ?? getDb())
+  const db = database ?? getDb();
+  expireStaleHolds(db);
+  return db
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
               v.city AS venue_city, v.price_per_slot AS venue_price,
