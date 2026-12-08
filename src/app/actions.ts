@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { authenticate, createSession, destroySession, getCurrentUser, homeFor, type Role } from "@/lib/auth";
+import { payDeposit } from "@/lib/checkout";
 import { AMENITIES, getDb, VENUE_TYPES } from "@/lib/db";
 import { hashPassword } from "@/lib/password";
 import { getVenueById } from "@/lib/queries";
@@ -146,6 +147,20 @@ export async function markNotificationsReadAction() {
   markAllNotificationsRead(getDb(), user.id);
   revalidatePath("/owner");
   redirect(user.role === "owner" ? "/owner" : homeFor(user.role));
+}
+
+export async function payDepositAction(form: FormData) {
+  const user = await getCurrentUser();
+  const reference = text(form, "reference");
+  if (!user) redirect(`/login?next=${encodeURIComponent(`/checkout/${reference}`)}`);
+  if (user.role !== "renter") fail("/dashboard", "Only guest accounts can pay a deposit.");
+
+  const result = payDeposit(getDb(), reference, user.id);
+  if (!result.ok) fail(`/checkout/${reference}`, result.message);
+
+  revalidatePath("/dashboard");
+  revalidatePath("/owner");
+  redirect(`/checkout/${reference}?paid=1`);
 }
 
 export async function respondToBookingAction(form: FormData) {

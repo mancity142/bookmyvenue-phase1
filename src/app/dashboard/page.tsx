@@ -110,7 +110,18 @@ export default async function DashboardPage({ searchParams }: Props) {
                     <td className="small">{slotsLabel(group)}</td>
                     <td>{group.guests}</td>
                     <td className="nowrap">{formatPrice(group.total)}</td>
-                    <td className="nowrap small">{depositLabel(group)}</td>
+                    <td className="nowrap small">
+                      {depositLabel(group)}
+                      {group.payment_status === "authorised" && group.payment_reference && (
+                        <Link
+                          href={`/checkout/${group.payment_reference}`}
+                          className="button button--small"
+                          style={{ marginLeft: "0.5rem" }}
+                        >
+                          Pay deposit
+                        </Link>
+                      )}
+                    </td>
                     <td>
                       <StatusBadge status={group.status} />
                     </td>
