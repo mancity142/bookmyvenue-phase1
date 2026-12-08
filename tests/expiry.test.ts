@@ -9,7 +9,7 @@ import {
   holdWindowHours,
   sqlTimestamp,
 } from "../src/lib/expiry";
-import { settleBookingOnConfirmation } from "../src/lib/payments";
+import { openDepositOnConfirmation } from "../src/lib/payments";
 import { groupBookings, getOwnerBookings, getRenterBookings } from "../src/lib/queries";
 import {
   createBookingGroup,
@@ -203,8 +203,8 @@ describe("expiring stale holds", () => {
       const bookingId = book(fixture);
       // A webhook can capture a deposit before the owner answers; releasing the
       // hold must give that money back.
-      settleBookingOnConfirmation(fixture.db, bookingId, 42000, { provider: "demo" });
-      assert.equal(paymentStatusOf(fixture, bookingId), "paid");
+      openDepositOnConfirmation(fixture.db, bookingId, 42000, { provider: "demo" });
+      assert.equal(paymentStatusOf(fixture, bookingId), "authorised");
 
       ageHold(fixture, bookingId);
       const sweep = expireStaleHolds(fixture.db);
@@ -224,7 +224,7 @@ describe("expiring stale holds", () => {
     const fixture = createFixture();
     try {
       const bookingId = book(fixture);
-      settleBookingOnConfirmation(fixture.db, bookingId, 42000, { provider: "demo" });
+      openDepositOnConfirmation(fixture.db, bookingId, 42000, { provider: "demo" });
       ageHold(fixture, bookingId);
 
       assert.equal(expireStaleHolds(fixture.db).expired, 1);
