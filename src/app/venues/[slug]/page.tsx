@@ -7,7 +7,6 @@ import { SLOTS } from "@/lib/db";
 import { formatDate, formatPrice, formatShortDate, initials, slotTime } from "@/lib/format";
 import { getBookedSlots, getReviews, getVenueBySlug } from "@/lib/queries";
 import { canViewVenue } from "@/lib/rules";
-import { osmEmbedUrl, osmLink } from "@/lib/geo";
 
 export const dynamic = "force-dynamic";
 
@@ -54,10 +53,6 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
   const days = nextDays(7);
   const error = one(query.error);
   const reviewed = one(query.reviewed);
-  const mapPoint =
-    venue.latitude !== null && venue.longitude !== null
-      ? { latitude: venue.latitude, longitude: venue.longitude }
-      : null;
 
   return (
     <div className="wrap section">
@@ -128,30 +123,6 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
             <h2 style={{ fontSize: "1.5rem" }}>About this space</h2>
             <p style={{ whiteSpace: "pre-line", color: "#41453f" }}>{venue.description}</p>
           </section>
-
-          {mapPoint && (
-            <section>
-              <h2 style={{ fontSize: "1.5rem" }}>Location</h2>
-              <div className="map-embed">
-                <iframe
-                  src={osmEmbedUrl(mapPoint)}
-                  title={`Map showing ${venue.name}`}
-                  loading="lazy"
-                />
-              </div>
-              <p className="small muted" style={{ marginTop: "0.6rem" }}>
-                {venue.address} ·{" "}
-                <a
-                  href={osmLink(mapPoint)}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ textDecoration: "underline" }}
-                >
-                  Open in OpenStreetMap
-                </a>
-              </p>
-            </section>
-          )}
 
           <section>
             <h2 style={{ fontSize: "1.5rem" }}>Amenities</h2>
@@ -311,22 +282,16 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
                 </label>
 
                 <div className="field">
-                  <span>Slots (choose one or more)</span>
+                  <span>Slot</span>
                   <div className="slot-grid">
                     {SLOTS.map((slot) => (
                       <label className="slot-option" key={slot.id}>
-                        <input
-                          type="checkbox"
-                          name="slots"
-                          value={slot.id}
-                          defaultChecked={slot.id === "evening"}
-                        />
+                        <input type="radio" name="slot" value={slot.id} required defaultChecked={slot.id === "evening"} />
                         <span>{slot.label}</span>
                         <span className="slot-option__time">{slotTime(slot.id)}</span>
                       </label>
                     ))}
                   </div>
-                  <small className="muted">{formatPrice(venue.price)} per slot, billed per slot.</small>
                 </div>
 
                 <label className="field">
@@ -340,11 +305,10 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
                 </label>
 
                 <button type="submit" className="button button--accent button--block">
-                  Request these slots
+                  Request this slot
                 </button>
                 <p className="small muted" style={{ margin: 0 }}>
-                  No payment now. The owner reviews the request and confirms availability; a 25%
-                  deposit is collected once they accept.
+                  No payment now. The owner reviews your request and confirms availability.
                 </p>
               </form>
             ) : (

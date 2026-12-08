@@ -3,12 +3,7 @@ import { respondToBookingAction } from "@/app/actions";
 import StatusBadge from "@/components/StatusBadge";
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatPrice, slotLabel } from "@/lib/format";
-import {
-  getOwnerBookings,
-  getOwnerVenues,
-  groupBookings,
-  type BookingGroup,
-} from "@/lib/queries";
+import { getOwnerBookings, getOwnerVenues } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
@@ -20,32 +15,17 @@ function one(value: string | string[] | undefined): string {
   return (Array.isArray(value) ? value[0] : value)?.trim() ?? "";
 }
 
-function slotsLabel(group: BookingGroup): string {
-  return group.slots.map(slotLabel).join(" + ");
-}
-
-function depositLabel(group: BookingGroup): string {
-  if (group.payment_status === "paid" && group.deposit) {
-    return `${formatPrice(group.deposit)} received`;
-  }
-  if (group.payment_status === "refunded") return "Refunded";
-  if (group.payment_status === "authorised" && group.deposit) {
-    return `${formatPrice(group.deposit)} pending`;
-  }
-  return "—";
-}
-
 export default async function OwnerPage({ searchParams }: Props) {
   const user = await requireUser("owner", "/owner");
   const query = await searchParams;
 
   const venues = getOwnerVenues(user.id);
-  const groups = groupBookings(getOwnerBookings(user.id));
-  const requests = groups.filter((group) => group.status === "pending");
-  const confirmed = groups.filter((group) => group.status === "confirmed");
-  const revenue = confirmed.reduce((total, group) => total + group.total, 0);
+  const bookings = getOwnerBookings(user.id);
+  const requests = bookings.filter((booking) => booking.status === "pending");
+  const confirmed = bookings.filter((booking) => booking.status === "confirmed");
+  const revenue = confirmed.reduce((total, booking) => total + booking.total, 0);
   const deposits = confirmed.reduce(
-    (total, group) => total + (group.payment_status === "paid" ? group.deposit : 0),
+    (total, booking) => total + (booking.payment_status === "paid" ? booking.deposit ?? 0 : 0),
     0,
   );
   const live = venues.filter((venue) => venue.status === "approved").length;
@@ -116,37 +96,36 @@ export default async function OwnerPage({ searchParams }: Props) {
           <div className="notice">No pending requests. New guest requests will show up here.</div>
         ) : (
           <div className="grid">
-            {requests.map((group) => (
-              <div className="panel" key={group.id}>
+            {requests.map((booking) => (
+              <div className="panel" key={booking.id}>
                 <div className="split" style={{ alignItems: "flex-start" }}>
                   <div>
                     <div className="row" style={{ gap: "0.65rem" }}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img className="thumb" src={group.venue_image} alt="" />
+                      <img className="thumb" src={booking.venue_image} alt="" />
                       <div>
-                        <strong>{group.venue_name}</strong>
+                        <strong>{booking.venue_name}</strong>
                         <div className="small muted">
-                          {formatDate(group.date)} · {slotsLabel(group)}
+                          {formatDate(booking.date)} · {slotLabel(booking.slot)}
                         </div>
                       </div>
                     </div>
                     <p className="small" style={{ margin: "0.9rem 0 0.25rem" }}>
-                      <strong>{group.renter_name}</strong> ({group.renter_email}) · {group.guests}{" "}
-                      guests · <strong>{formatPrice(group.total)}</strong>
-                      <span className="muted"> · {group.slots.length} slot{group.slots.length === 1 ? "" : "s"}</span>
+                      <strong>{booking.renter_name}</strong> ({booking.renter_email}) · {booking.guests} guests
+                      · <strong>{formatPrice(booking.total)}</strong>
                     </p>
-                    {group.note && <p className="small muted" style={{ margin: 0 }}>“{group.note}”</p>}
+                    {booking.note && <p className="small muted" style={{ margin: 0 }}>“{booking.note}”</p>}
                   </div>
                   <div className="row" style={{ gap: "0.5rem" }}>
                     <form action={respondToBookingAction}>
-                      <input type="hidden" name="bookingId" value={group.bookings[0].id} />
+                      <input type="hidden" name="bookingId" value={booking.id} />
                       <input type="hidden" name="decision" value="accept" />
                       <button type="submit" className="button button--small">
                         Accept
                       </button>
                     </form>
                     <form action={respondToBookingAction}>
-                      <input type="hidden" name="bookingId" value={group.bookings[0].id} />
+                      <input type="hidden" name="bookingId" value={booking.id} />
                       <input type="hidden" name="decision" value="decline" />
                       <button type="submit" className="button button--danger button--small">
                         Decline
@@ -220,22 +199,30 @@ export default async function OwnerPage({ searchParams }: Props) {
                     <th>Venue</th>
                     <th>Guest</th>
                     <th>Date</th>
-                    <th>Slots</th>
+                    <th>Slot</th>
                     <th>Guests</th>
                     <th>Payout</th>
                     <th>Deposit</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {confirmed.map((group) => (
-                    <tr key={group.id}>
-                      <td>{group.venue_name}</td>
-                      <td>{group.renter_name}</td>
-                      <td className="nowrap">{formatDate(group.date)}</td>
-                      <td className="small">{slotsLabel(group)}</td>
-                      <td>{group.guests}</td>
-                      <td className="nowrap">{formatPrice(group.total)}</td>
-                      <td className="nowrap small">{depositLabel(group)}</td>
+                  {confirmed.map((booking) => (
+                    <tr key={booking.id}>
+                      <td>{booking.venue_name}</td>
+                      <td>{booking.renter_name}</td>
+                      <td className="nowrap">{formatDate(booking.date)}</td>
+                      <td className="nowrap small">{slotLabel(booking.slot)}</td>
+                      <td>{booking.guests}</td>
+                      <td className="nowrap">{formatPrice(booking.total)}</td>
+                      <td className="nowrap small">
+                        {booking.payment_status === "paid" && booking.deposit
+                          ? `${formatPrice(booking.deposit)} received`
+                          : booking.payment_status === "refunded"
+                            ? "Refunded"
+                            : booking.payment_status === "authorised" && booking.deposit
+                              ? `${formatPrice(booking.deposit)} pending`
+                              : "—"}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

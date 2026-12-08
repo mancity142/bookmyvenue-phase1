@@ -1,8 +1,6 @@
 import type Database from "better-sqlite3";
-import { randomUUID } from "node:crypto";
 import { SLOTS } from "./db";
 import { refundPayment, settleBookingOnConfirmation } from "./payments";
-import { slotLockKeys, type SlotLock, type SlotLocker } from "./slots";
 
 /**
  * Business rules live here rather than inside the server actions so they can be
@@ -60,7 +58,7 @@ export type BookableVenue = { id: number; capacity: number; price: number; statu
 export type BookingDraft = { date: string; slot: string; guests: number };
 
 /** A YYYY-MM-DD string for a day that actually exists (rejects 2030-02-31). */
-export function isCalendarDate(value: string): boolean {
+function isCalendarDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
@@ -121,8 +119,8 @@ export function createBookingRequest(
 
   const result = db
     .prepare(
-      `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+      `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, status, note)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
        ON CONFLICT DO NOTHING`,
     )
     .run(
@@ -132,7 +130,6 @@ export function createBookingRequest(
       booking.slot,
       booking.guests,
       booking.total,
-      randomUUID(),
       (booking.note ?? "").slice(0, 500),
     );
 
@@ -142,181 +139,27 @@ export function createBookingRequest(
   return { ok: true, value: Number(result.lastInsertRowid) };
 }
 
-/* ---------------------------------------------------- multi-slot requests */
-
-export type SlotBookingDraft = { date: string; slots: string[]; guests: number };
-
-function normaliseSlots(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
-  const slots = [...new Set(value.filter((slot): slot is string => typeof slot === "string"))];
-  return slots.length > 0 ? slots : null;
-}
-
-export function validateSlotBooking(
-  draft: SlotBookingDraft,
-  venue: BookableVenue,
-  now: Date = new Date(),
-): Result<SlotBookingDraft> {
-  if (!isCalendarDate(draft.date) || draft.date < todayDate(now)) {
-    return invalid("Choose today or a future date.");
-  }
-
-  const slots = normaliseSlots(draft.slots);
-  if (!slots) return invalid("Choose at least one time slot.");
-  if (slots.length > SLOTS.length) {
-    return invalid("A single request can cover at most three slots.");
-  }
-  if (slots.some((slot) => !isKnownSlot(slot))) return invalid("Choose a valid time slot.");
-
-  if (!Number.isFinite(draft.guests) || draft.guests < 1 || draft.guests > venue.capacity) {
-    return invalid(`Guest count must be between 1 and ${venue.capacity}.`);
-  }
-
-  return { ok: true, value: { date: draft.date, slots, guests: draft.guests } };
-}
-
-export type BookingGroupInput = {
-  venueId: number;
-  renterId: number;
-  date: string;
-  slots: string[];
-  guests: number;
-  /** Price of one slot; each row in the group is priced per slot. */
-  price: number;
-  note?: string;
-};
-
-export type CreatedBookingGroup = {
-  groupId: string;
-  bookingIds: number[];
-  date: string;
-  slots: string[];
-  guests: number;
-  total: number;
-};
-
-class SlotTakenError extends Error {}
-
-/**
- * Holds one or more slots for a guest in a single transaction.
- *
- * The optional Redis locker serialises competing requests before they reach SQLite;
- * the partial unique index on `bookings` remains the final guarantee, so a lost lock
- * still cannot double-book. Rows are all-or-nothing: if any slot was taken between
- * the pre-check and the insert, the transaction rolls back and nothing is held.
- */
-export async function createBookingGroup(
-  db: Database.Database,
-  input: BookingGroupInput,
-  options: { locker?: SlotLocker; ttlMs?: number } = {},
-): Promise<Result<CreatedBookingGroup>> {
-  const slots = normaliseSlots(input.slots);
-  if (!slots) return invalid("Choose at least one time slot.");
-
-  for (const slot of slots) {
-    if (findSlotClash(db, input.venueId, input.date, slot)) {
-      return invalid("That slot was just taken. Please pick another one.");
-    }
-  }
-
-  let lock: SlotLock | null = null;
-  if (options.locker) {
-    lock = await options.locker.acquire(
-      slotLockKeys(input.venueId, input.date, slots),
-      options.ttlMs,
-    );
-    if (!lock) {
-      return invalid("Those slots are being booked right now. Please try again in a moment.");
-    }
-  }
-
-  try {
-    const groupId = randomUUID();
-    const insert = db.prepare(
-      `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-       ON CONFLICT DO NOTHING`,
-    );
-
-    let bookingIds: number[] = [];
-    try {
-      bookingIds = db.transaction(() => {
-        const ids: number[] = [];
-        for (const slot of slots) {
-          const result = insert.run(
-            input.venueId,
-            input.renterId,
-            input.date,
-            slot,
-            input.guests,
-            input.price,
-            groupId,
-            (input.note ?? "").slice(0, 500),
-          );
-          if (result.changes === 0) throw new SlotTakenError();
-          ids.push(Number(result.lastInsertRowid));
-        }
-        return ids;
-      })();
-    } catch (error) {
-      if (error instanceof SlotTakenError) {
-        return invalid("That slot was just taken. Please pick another one.");
-      }
-      throw error;
-    }
-
-    return {
-      ok: true,
-      value: {
-        groupId,
-        bookingIds,
-        date: input.date,
-        slots,
-        guests: input.guests,
-        total: input.price * slots.length,
-      },
-    };
-  } finally {
-    if (lock && options.locker) await options.locker.release(lock);
-  }
-}
-
-/**
- * Cancels every live row in the booking group, so a multi-slot request is released
- * as one unit, and refunds each deposit that was taken.
- */
 export function cancelBooking(
   db: Database.Database,
   bookingId: number,
   renterId: number,
 ): Result<null> {
   const booking = db
-    .prepare("SELECT id, group_id, renter_id FROM bookings WHERE id = ?")
-    .get(bookingId) as { id: number; group_id: string; renter_id: number } | undefined;
+    .prepare("SELECT id, renter_id, status FROM bookings WHERE id = ?")
+    .get(bookingId) as { id: number; renter_id: number; status: string } | undefined;
 
   if (!booking || booking.renter_id !== renterId) return invalid("That booking was not found.");
-
-  const group = db
-    .prepare("SELECT id, status FROM bookings WHERE group_id = ? AND renter_id = ?")
-    .all(booking.group_id, renterId) as { id: number; status: string }[];
-  const live = group.filter((row) => row.status === "pending" || row.status === "confirmed");
-  if (live.length === 0) {
+  if (booking.status !== "pending" && booking.status !== "confirmed") {
     return invalid("Only pending or confirmed bookings can be cancelled.");
   }
 
   db.transaction(() => {
-    for (const row of live) {
-      db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(row.id);
-      refundPayment(db, row.id);
-    }
+    db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(bookingId);
+    refundPayment(db, bookingId);
   })();
   return { ok: true, value: null };
 }
 
-/**
- * Answers a whole multi-slot request: the owner accepts or declines the group, and
- * every slot in it is settled together.
- */
 export function respondToBooking(
   db: Database.Database,
   bookingId: number,
@@ -327,25 +170,19 @@ export function respondToBooking(
 
   const row = db
     .prepare(
-      `SELECT b.id, b.group_id, b.total FROM bookings b
+      `SELECT b.id, b.status, b.total FROM bookings b
        JOIN venues v ON v.id = b.venue_id
        WHERE b.id = ? AND v.owner_id = ?`,
     )
-    .get(bookingId, ownerId) as { id: number; group_id: string; total: number } | undefined;
+    .get(bookingId, ownerId) as { id: number; status: string; total: number } | undefined;
 
   if (!row) return invalid("That booking was not found.");
-
-  const pending = db
-    .prepare("SELECT id, total FROM bookings WHERE group_id = ? AND status = 'pending'")
-    .all(row.group_id) as { id: number; total: number }[];
-  if (pending.length === 0) return invalid("Only pending requests can be answered.");
+  if (row.status !== "pending") return invalid("Only pending requests can be answered.");
 
   db.transaction(() => {
-    for (const slot of pending) {
-      db.prepare("UPDATE bookings SET status = ? WHERE id = ?").run(status, slot.id);
-      // Accepting a request is the point where each slot's deposit is collected.
-      if (status === "confirmed") settleBookingOnConfirmation(db, slot.id, slot.total);
-    }
+    db.prepare("UPDATE bookings SET status = ? WHERE id = ?").run(status, bookingId);
+    // Accepting a request is the point where the deposit is collected.
+    if (status === "confirmed") settleBookingOnConfirmation(db, bookingId, row.total);
   })();
 
   return { ok: true, value: status };

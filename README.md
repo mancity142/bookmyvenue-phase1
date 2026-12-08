@@ -1,12 +1,11 @@
-# BookMyVenue — venue booking platform
+# BookMyVenue — Phase 1 MVP
 
 A free, open marketplace for community spaces: banquet halls, rooftops, cafés, studios,
 community halls and lawns that sit empty for most of the week.
 
-This repository started as the Phase 1 MVP and now carries the booking-platform core: accounts,
-listings, multi-slot availability, an owner-side booking flow, a JSON booking API with idempotency,
-Redis-backed slot locking, deposits, object storage and keyless maps. It runs with one command and
-no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data model.
+This repository is the **Phase 1 MVP**: a working, self-contained booking product with real
+accounts, listings, availability and an owner-side booking flow. No external services, no API
+keys, one command to run.
 
 > Phase 1 rule from the project brief: anyone can contribute in any stack — if it is good, we
 > merge it. See [Contributing](#contributing) for the branch + PR workflow.
@@ -20,8 +19,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 - Browse every approved venue with photos, capacity, per-slot price and amenities
 - Filter by city, space type, minimum guests, maximum price, amenity and sort order
 - See a 7-day availability grid per venue — morning, afternoon and evening slots
-- Request one or more slots for the same day in a single request, with guest count and a note
-- See each venue on an OpenStreetMap map, and sort search results by distance from a point
+- Request a slot with guest count and a note to the owner
 - Track requests and bookings in a guest dashboard, cancel when plans change
 - Leave a star rating and a review on any live venue (guest accounts only)
 
@@ -29,7 +27,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 
 - Publish a listing with photos, description, capacity, price and amenities
 - Every new listing enters a moderation queue before it appears in search
-- Accept or decline a whole multi-slot request; confirmed bookings block those slots
+- Accept or decline booking requests; confirmed bookings block the slot
 - See live listings, pending requests, confirmed bookings and confirmed revenue at a glance
 
 **For moderators**
@@ -49,38 +47,9 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 | Only guests (`renter`) can book; only the owning venue's owner can answer a request | `createBookingAction`, `respondToBookingAction` |
 | Only approved venues are visible publicly | `getVenueBySlug` + page guard |
 | Only admins can moderate; only owners can list venues | `requireUser` role checks in pages and actions |
-| One request holds 1–3 distinct slots on one date; the rows share a group and settle together | `validateSlotBooking`, `createBookingGroup` |
-| Retrying `POST /api/bookings` with the same `Idempotency-Key` returns the original booking | `src/lib/idempotency.ts` |
-| Concurrent requests for a slot are serialised by a Redis lock before the insert | `src/lib/slots.ts` |
 
-Server actions and the JSON API both call the same rule functions, so all of the above runs on the
-server — the UI never decides permissions, and neither entry point can drift from the other.
-
-### JSON API
-
-| Method | Route | Auth | Notes |
-| --- | --- | --- | --- |
-| GET | `/api/venues` | public | Filters plus `near=lat,lng` for distance sorting |
-| GET | `/api/venues/[slug]/availability?date=` | public | Slot states and per-slot price for one day |
-| GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for received ones |
-| POST | `/api/bookings` | session (guest) | Multi-slot request, requires `Idempotency-Key` |
-
-```bash
-curl -X POST http://127.0.0.1:3000/api/bookings \
-  -H 'content-type: application/json' \
-  -H 'idempotency-key: 3f0c1d2e-4b5a-4c6d-8e9f-10a1b2c3d4e5' \
-  -H 'cookie: bmv_session=…' \
-  -d '{"venueSlug":"the-amber-banquet","date":"2030-05-14","slots":["morning","evening"],"guests":25}'
-```
-
-A replay returns the stored `201` with `Idempotent-Replayed: true`; reusing a key with a different
-body is `409`. Validation errors are `422`, a taken or locked slot is `409`.
-
-### Seeded data
-
-On an empty database the seed creates 6 users, 8 venues (6 approved, 2 pending) across 6 cities, 2
-bookings and 3 reviews. The confirmed booking already has its settled ₹4,625 deposit. Venue
-addresses, cities and coordinates are real places; everything else is demo content.
+Every mutation is a Next.js server action, so all of the above runs on the server — the UI never
+decides permissions.
 
 ---
 
@@ -89,9 +58,6 @@ addresses, cities and coordinates are real places; everything else is demo conte
 - **Next.js 15** (App Router, React 19, server components + server actions)
 - **TypeScript** in strict mode
 - **SQLite** via `better-sqlite3` — zero setup, file-backed, seeded automatically
-- **Redis** via `ioredis` for distributed slot locks and a short availability cache, with an
-  in-process fallback so local development needs no server
-- **OpenStreetMap** embed and Nominatim geocoding — maps without an API key
 - **Hand-written CSS design system** (`src/app/globals.css`) — no UI framework to fight
 - **scrypt** password hashing and signed, httpOnly session cookies (`node:crypto`)
 
@@ -129,13 +95,12 @@ Seeded with password `Password123!`
 | Venue owner | `dev@bookmyvenue.com` |
 | Moderator | `admin@bookmyvenue.com` |
 
-The seed also includes six live venues across six cities, two listings waiting in the moderation
-queue, three reviews and two bookings (one confirmed with its deposit settled) so every dashboard
-has something in it.
+The seed also includes six live venues across five cities, two listings waiting in the moderation
+queue, three reviews and two bookings so every dashboard has something in it.
 
 ### Try the full loop
 
-1. Sign in as `renter@bookmyvenue.com` → open a venue → request two slots at once.
+1. Sign in as `renter@bookmyvenue.com` → open a venue → request an evening slot.
 2. Sign in as that venue's owner (`owner@bookmyvenue.com` or `dev@bookmyvenue.com`) → **Owner
    studio** → accept the request.
 3. Sign in as `admin@bookmyvenue.com` → approve a listing from the moderation queue.
@@ -145,9 +110,9 @@ has something in it.
 
 ## Tests
 
-`npm test` runs 97 tests in 11 suites with Node's built-in test runner (`node:test`) via `tsx`,
-against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
-is not touched.
+`npm test` runs the rule suite with Node's built-in test runner (`node:test`) via `tsx`, against a
+disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed is not
+touched.
 
 Business rules live in `src/lib/rules.ts` and are imported by both the server actions and the tests,
 so there is one implementation to keep honest:
@@ -155,12 +120,7 @@ so there is one implementation to keep honest:
 - A second live request for the same venue, date and slot is rejected (rule check **and** the
   `bookings_live_slot` partial unique index)
 - Cancelling or declining frees the slot again; only the booking guest can cancel
-- Past dates, impossible calendar days, unknown slots and guest counts outside `1..capacity` are
-  rejected
-- One to three slots can be held by a single request; a clash on any slot rolls the whole group back
-- Slot locks expire, are released on failure, and only the owner token can release them
-- Availability caching, idempotency claims/replays/conflicts, haversine distance and geocoder
-  fallbacks
+- Past dates, malformed dates, unknown slots and guest counts outside `1..capacity` are rejected
 - Only the owning venue's owner can answer a request, and only while it is pending
 - Pending and rejected listings stay out of search and 404 for guests, other owners and visitors,
   while the owning venue and moderators can still preview them
@@ -183,16 +143,12 @@ src/
 │   ├── dashboard/              # guest bookings
 │   ├── owner/                  # owner studio + add-venue form
 │   ├── admin/                  # moderation queue + platform stats
-│   ├── api/                    # JSON API: venues, availability, bookings, payment webhook
 │   ├── layout.tsx globals.css  # shell and design system
 ├── components/                 # header, footer, venue card, status badge
 └── lib/
     ├── db.ts                   # schema + seed (single source of truth for slots/types/amenities)
     ├── queries.ts              # read model (venues, bookings, reviews, stats)
     ├── auth.ts                 # sessions, password verification, role guards
-    ├── idempotency.ts          # exactly-once keys for POST /api/bookings
-    ├── slots.ts                # Redis slot locks + availability cache (memory fallback)
-    ├── geo.ts                  # coordinates, haversine, OpenStreetMap helpers
     ├── password.ts             # scrypt hashing
     └── format.ts               # INR / date / slot formatting
 public/venues/                  # venue photography shipped with the demo
@@ -204,18 +160,11 @@ data/                           # SQLite database at runtime (git-ignored)
 ```
 users (id, name, email, password_hash, role: renter|owner|admin)
 venues (id, owner_id → users, slug, name, tagline, description, type, city, address,
-        capacity, price_per_slot, amenities JSON, image, latitude, longitude,
-        status: pending|approved|rejected)
-bookings (id, venue_id, renter_id, date, slot, guests, total, group_id, note,
-          status: pending|confirmed|declined|cancelled,
-          payment_status: unpaid|authorised|paid|refunded)
-payments (id, booking_id UNIQUE, provider, reference UNIQUE, amount, status, paid_at)
-idempotency_keys (key + user_id PK, endpoint, request_hash, status, response)
+        capacity, price_per_slot, amenities JSON, image, status: pending|approved|rejected)
+bookings (id, venue_id, renter_id, date, slot, guests, total, note,
+          status: pending|confirmed|declined|cancelled)
 reviews (id, venue_id, user_id, rating 1–5, comment, UNIQUE(venue_id, user_id))
 ```
-
-A multi-slot request is one row per slot sharing `group_id`; each row is priced per slot and keeps
-its own deposit.
 
 Slots are fixed blocks: **Morning 9:00–13:00**, **Afternoon 14:00–18:00**, **Evening 19:00–23:00**.
 
@@ -283,24 +232,6 @@ nothing. Requests without a configured secret return `503`; a bad or missing sig
 Owner payouts are recorded (`payoutFor` in `src/lib/payments.ts`, full amount minus the 0% platform
 fee) but the transfer itself still needs a PSP account with payouts enabled.
 
-### Redis slot locks
-
-Set `REDIS_URL` to use Redis for slot locks (`SET NX PX`, 10-second TTL, compare-and-delete release)
-and the 15-second availability cache. Without it the app falls back to an in-process client: correct
-for one process, not for multiple replicas. The SQLite partial unique index remains the final guard
-against double booking either way.
-
-| Variable | Required | Notes |
-| --- | --- | --- |
-| `REDIS_URL` | no | Enables Redis locks/cache; otherwise in-process |
-| `REDIS_PREFIX` | no | Key namespace, defaults to `bmv` |
-
-### Maps and location
-
-Venue coordinates are stored on the listing and drive the OpenStreetMap embed, the `near` distance
-sort and `distance_km` in `/api/venues`. New listings are geocoded through Nominatim with a city
-fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
-
 ---
 
 ## Roadmap
@@ -317,17 +248,13 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Deposits on confirmed bookings, refunded on cancellation
 - [x] Cover-photo uploads to S3-compatible object storage
 - [x] Deposit collection, refunds and signed, idempotent payment webhooks
-- [x] Multi-slot booking requests grouped per request
-- [x] JSON booking API with idempotency keys
-- [x] Redis slot locks and availability cache (in-memory fallback)
-- [x] Venue coordinates, maps and distance search
 - [x] Rule tests (`npm test`) and CI on every pull request
 
 **Phase 2 candidates** — tracked as issues in this repository
 
 - Owner payout transfers through a payment provider (deposits are collected today)
 - Real PSP checkout sessions in front of the deposit (the webhook contract is ready)
-- Recurring availability and full-day hold rules
+- Multi-slot / full-day bookings and recurring availability
 - Email or WhatsApp notifications on request/confirmation
 - Venue editing and calendar blocking for owners
 
