@@ -19,7 +19,7 @@ integrations versus demo data.
 | Rules | `src/lib/rules.ts` | Pure-ish functions over a `Database` handle, directly unit tested |
 | Database | SQLite via `better-sqlite3`, WAL mode | Zero-setup, file-backed; partial unique index enforces slot exclusivity |
 | Coordination | Redis via `ioredis` (`src/lib/slots.ts`) | Distributed slot locks and a 15-second availability cache; in-memory fallback |
-| Payments | `src/lib/payments.ts`, signed webhook | 25% deposit opened on confirmation, captured by the demo provider or a PSP webhook |
+| Payments | `src/lib/payments.ts`, `src/lib/checkout.ts`, `src/lib/payouts.ts` | 25% deposit opened on confirmation, paid at `/checkout/<reference>`, captured by the demo provider or a PSP webhook; owner payout ledger |
 | Object storage | S3-compatible `PUT` signed with `aws4fetch` | Cover photos, no local writes |
 | Auth | scrypt password hashes, HMAC-signed httpOnly cookie | No third-party identity provider needed |
 | Geo | Stored coordinates, haversine, OpenStreetMap embed + Nominatim geocoding | Keyless maps with a real location model |
@@ -43,7 +43,8 @@ src/app/actions.ts                    src/app/api/**/route.ts
       ┌───────────┼──────────────────┐
       ▼           ▼                  ▼
  src/lib/slots  src/lib/payments  src/lib/queries
- (Redis locks)  (deposits)        (read model)
+ (Redis locks)  (deposits,        (read model)
+                 checkout, payouts)
       │           │                  │
       └───────────┴────────┬─────────┘
                            ▼
@@ -72,8 +73,8 @@ A request for `morning + evening` on one date:
 4. **Release and invalidate.** Locks are released in a `finally` block (compare-and-delete, so a
    stale owner cannot free someone else's lock) and the availability cache key is deleted.
 5. **Owner answers the group.** Accept/decline applies to every pending row in the booking group.
-   Accepting opens a 25% deposit per row; the demo provider captures immediately, a real provider
-   waits for a signed `payment.succeeded` webhook.
+   Accepting opens a 25% deposit per row in `authorised` state; nothing is charged until the guest
+   pays at `/checkout/<reference>` (section 3b).
 6. **Expire.** A pending request carries an `expires_at` deadline (48 hours by default).
    `expireStaleHolds` in `src/lib/expiry.ts` moves every past-due row of a request to `expired`,
    which the partial unique index ignores, so the slot is free again; any deposit collected
@@ -109,6 +110,28 @@ exist, or neither does. Delivery is separate and idempotent by state, not by tim
 
 Read state (`read_at`) is separate from delivery state: the inbox is the owner's copy, while
 `sent_at` records the outbound channel. `unreadNotificationCount` drives the studio badge.
+
+### 3b. Deposit checkout and payouts
+
+`src/lib/checkout.ts` turns an accepted request into something the guest can pay. It requires
+the signed-in guest to own the group and the group to be `confirmed`, opens one `payments` row per
+slot through `authoriseDeposit`, and returns one session: the first row's reference, the summed
+deposit, the provider, and a checkout URL. Calling it again reuses those rows, so the reference is
+stable. A multi-slot request is therefore one deposit amount even though each slot keeps its own
+payment row.
+
+- `demo` maps the checkout to `/checkout/<reference>`. The page's pay button calls `payDeposit`,
+  which loops the group's authorised rows through `handleWebhookEvent` — the same function the
+  signed webhook route calls — so demo settlement is captured, idempotent and audited exactly like
+  a provider delivery.
+- Any other provider uses `PAYMENT_CHECKOUT_URL` (`{reference}`, `{amount}`) and the deposit stays
+  `authorised` until `POST /api/payments/webhook` verifies the HMAC and captures it.
+- `payment_events` is append-only: every processed `payment.succeeded`/`payment.refunded` is
+  recorded with its reference, type and duplicate flag, including retries.
+- Capturing queues a `payouts` row for the venue (`payoutFor`, full total minus the 0% fee).
+  Refunding cancels a pending row. `settleDuePayouts` pays rows whose booking date has passed; only
+  the demo provider moves money locally, while real providers report what an operator must
+  transfer through their payout API (`npm run payouts`).
 
 ---
 
@@ -178,6 +201,9 @@ bookings           id, venue_id → venues, renter_id → users, date, slot, gue
                    expires_at (UTC deadline for a live hold; null once confirmed)
 payments           id, booking_id UNIQUE → bookings, provider, reference UNIQUE, amount,
                    currency, status: authorised|paid|refunded|failed, paid_at
+payouts            id, booking_id UNIQUE → bookings, owner_id → users, amount,
+                   status: pending|paid|cancelled, reference UNIQUE, paid_at
+payment_events     id, reference, type, duplicate, created_at (append-only delivery audit)
 idempotency_keys   key + user_id (PK), endpoint, request_hash, status, status_code, response
 notifications      id, user_id → users, kind, dedupe_key, subject, body, action_url,
                    status: pending|sent|failed, attempts, last_error, created_at,
@@ -195,6 +221,9 @@ Indexes that carry weight:
 - `notifications_outbox` — `(status, id)`, the delivery run's queue order.
 - `notifications_unread` — partial index on `user_id` where `read_at IS NULL`, for the badge.
 - `payments.reference` — webhook idempotency key.
+- `payouts.booking_id` — one payout per booking, so a retried capture cannot queue it twice;
+  `payouts_owner` covers the owner studio's pending/paid totals.
+- `payment_events (reference, id)` — the delivery audit trail for one payment.
 - `idempotency_keys (key, user_id)` — booking API replays.
 
 Migrations run on boot. `ensureColumn` adds `payment_status`, `group_id` and the venue coordinates
@@ -250,7 +279,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 122 tests over 31 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 134 tests over 34 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, uploads (local HTTP stub),

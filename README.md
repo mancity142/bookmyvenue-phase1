@@ -23,6 +23,8 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 - Request one or more slots for the same day in a single request, with guest count and a note
 - See each venue on an OpenStreetMap map, and sort search results by distance from a point
 - Track requests and bookings in a guest dashboard, cancel when plans change
+- Pay a confirmed booking's 25% deposit at `/checkout/<reference>`; the demo provider settles it
+  locally, a real provider hands off to its hosted checkout
 - Leave a star rating and a review on any live venue (guest accounts only)
 
 **For venue owners**
@@ -67,6 +69,7 @@ server — the UI never decides permissions, and neither entry point can drift f
 | GET | `/api/venues/[slug]/availability?date=` | public | Slot states and per-slot price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for received ones |
 | POST | `/api/bookings` | session (guest) | Multi-slot request, requires `Idempotency-Key` |
+| POST | `/api/payments/checkout` | session (guest) | Opens/reuses the deposit checkout for `{ groupId }` |
 
 ```bash
 curl -X POST http://127.0.0.1:3000/api/bookings \
@@ -120,6 +123,7 @@ npm run build       # production build (type checking included)
 npm run start       # serve the production build
 npm run typecheck   # tsc --noEmit
 npm run notify      # flush queued notifications (cron-friendly)
+npm run payouts     # settle payouts for events that have happened
 ```
 
 ### Demo accounts
@@ -141,15 +145,17 @@ has something in it.
 
 1. Sign in as `renter@bookmyvenue.com` → open a venue → request two slots at once.
 2. Sign in as that venue's owner (`owner@bookmyvenue.com` or `dev@bookmyvenue.com`) → **Owner
-   studio** → accept the request.
-3. Sign in as `admin@bookmyvenue.com` → approve a listing from the moderation queue.
-4. Try requesting the same slot twice — the second request is rejected with a clear message.
+   studio** → accept the request. The deposit is now due, not charged.
+3. Back as the guest, open **My bookings** → **Pay deposit** → pay on the checkout page. The
+   owner studio then shows the deposit received and the payout queued.
+4. Sign in as `admin@bookmyvenue.com` → approve a listing from the moderation queue.
+5. Try requesting the same slot twice — the second request is rejected with a clear message.
 
 ---
 
 ## Tests
 
-`npm test` runs 122 tests in 31 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 134 tests in 34 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -171,6 +177,9 @@ so there is one implementation to keep honest:
 - Registration validation, case-insensitive duplicate email detection and scrypt password checks
 - A booking request queues exactly one owner notification, read state is per owner, and the
   outbox delivers each one once, retries failures and parks them after the attempt limit
+- A deposit checkout is only opened for the guest who made the request, reopening it reuses the
+  same payments, paying it captures every slot once, logs the webhook delivery and queues the
+  owner payout; refunds cancel a pending payout and the sweep settles only past events
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
 request and on `main`.
@@ -187,9 +196,10 @@ src/
 │   ├── venues/                 # browse + venue detail (availability, booking, reviews)
 │   ├── login/ register/        # auth screens
 │   ├── dashboard/              # guest bookings
+│   ├── checkout/               # guest deposit checkout page
 │   ├── owner/                  # owner studio + add-venue form
 │   ├── admin/                  # moderation queue + platform stats
-│   ├── api/                    # JSON API: venues, availability, bookings, payment webhook
+│   ├── api/                    # JSON API: venues, availability, bookings, payments
 │   ├── layout.tsx globals.css  # shell and design system
 ├── components/                 # header, footer, venue card, status badge
 └── lib/
@@ -200,9 +210,11 @@ src/
     ├── slots.ts                # Redis slot locks + availability cache (memory fallback)
     ├── geo.ts                  # coordinates, haversine, OpenStreetMap helpers
     ├── notifications.ts        # owner notification outbox + delivery transports
+    ├── checkout.ts             # deposit checkout sessions and demo settlement
+    ├── payouts.ts              # owner payout ledger and settlement sweep
     ├── password.ts             # scrypt hashing
     └── format.ts               # INR / date / slot formatting
-scripts/                        # expire-holds and notify CLI jobs
+scripts/                        # expire-holds, notify and payouts CLI jobs
 public/venues/                  # venue photography shipped with the demo
 data/                           # SQLite database at runtime (git-ignored)
 ```
@@ -218,6 +230,9 @@ bookings (id, venue_id, renter_id, date, slot, guests, total, group_id, note,
           status: pending|confirmed|declined|cancelled|expired, expires_at,
           payment_status: unpaid|authorised|paid|refunded)
 payments (id, booking_id UNIQUE, provider, reference UNIQUE, amount, status, paid_at)
+payouts (id, booking_id UNIQUE, owner_id → users, amount, status: pending|paid|cancelled,
+         reference UNIQUE, paid_at)
+payment_events (id, reference, type, duplicate, created_at — webhook delivery audit)
 idempotency_keys (key + user_id PK, endpoint, request_hash, status, response)
 notifications (id, user_id, kind, dedupe_key, subject, body, action_url,
                status: pending|sent|failed, attempts, last_error, created_at,
@@ -268,15 +283,23 @@ local development only.
 
 ### Deposits and payment webhooks
 
-The Phase 2 deposit slice is on by default and needs no keys: confirming a booking opens a 25%
-deposit on the platform fee of 0% and, with the built-in `demo` provider, captures it immediately.
-Cancelling a confirmed booking refunds it. Set `PAYMENTS_ENABLED=false` to go back to the plain
-Phase 1 flow — the seeded demo keeps working either way.
+The deposit slice is on by default and needs no keys. Accepting a request opens a 25% deposit
+(`authorised`) for every slot and nothing is charged yet. The guest pays on
+`/checkout/<reference>` — reachable from **My bookings → Pay deposit** or
+`POST /api/payments/checkout` with `{ "groupId": "…" }`. Reopening the page or repeating the API
+call returns the same reference, so a retried request never opens a second deposit.
+
+- The built-in `demo` provider settles the whole request locally through the same
+  `payment.succeeded` handler the webhook route uses, so there is no separate demo-only path.
+- A real provider is handed off to `PAYMENT_CHECKOUT_URL`; its signed webhook captures the deposit.
+- Cancelling a confirmed booking refunds the deposit and cancels the pending payout.
+- `PAYMENTS_ENABLED=false` returns to the plain Phase 1 flow; the seeded demo keeps working.
 
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `PAYMENTS_ENABLED` | no | Set to `false` to disable deposits entirely |
 | `PAYMENT_PROVIDER` | no | Defaults to `demo`; a real provider leaves the deposit `authorised` until its webhook lands |
+| `PAYMENT_CHECKOUT_URL` | for a real provider | Hosted checkout, with `{reference}` and `{amount}` placeholders; only http(s) links are used |
 | `PAYMENT_WEBHOOK_SECRET` | for webhooks | Shared secret for `POST /api/payments/webhook` |
 
 A PSP drives the same records by calling `POST /api/payments/webhook` with
@@ -289,10 +312,23 @@ A PSP drives the same records by calling `POST /api/payments/webhook` with
 `payment.succeeded` captures an authorised deposit and `payment.refunded` refunds it. Deliveries are
 idempotent — replaying an event returns `{ "received": true, "duplicate": true }` and changes
 nothing. Requests without a configured secret return `503`; a bad or missing signature returns
-`401`.
+`401`. Every processed delivery, including a replay, is appended to `payment_events` with its
+reference, type and duplicate flag, so settlement is auditable.
 
-Owner payouts are recorded (`payoutFor` in `src/lib/payments.ts`, full amount minus the 0% platform
-fee) but the transfer itself still needs a PSP account with payouts enabled.
+### Owner payouts
+
+Capturing a deposit queues one `payouts` row per booking for the venue (full booking total minus
+the 0% platform fee, `payoutFor` in `src/lib/payments.ts`). The owner studio shows the pending and
+paid totals and each confirmed booking's payout state; a refund cancels the row while it is still
+pending.
+
+```bash
+npm run payouts    # settle payouts whose booking date has passed
+```
+
+With the `demo` provider the sweep marks the row `paid` with a local reference. Any other provider
+only reports what is due — the actual transfer still needs that PSP's payout API and a funded
+account.
 
 ### Redis slot locks
 
@@ -358,6 +394,8 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Deposits on confirmed bookings, refunded on cancellation
 - [x] Cover-photo uploads to S3-compatible object storage
 - [x] Deposit collection, refunds and signed, idempotent payment webhooks
+- [x] Guest deposit checkout with a hosted provider link and a demo settlement path
+- [x] Owner payout ledger with a settlement sweep and a webhook delivery audit
 - [x] Multi-slot booking requests grouped per request
 - [x] JSON booking API with idempotency keys
 - [x] Redis slot locks and availability cache (in-memory fallback)
@@ -367,8 +405,9 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 
 **Phase 2 candidates** — tracked as issues in this repository
 
-- Owner payout transfers through a payment provider (deposits are collected today)
-- Real PSP checkout sessions in front of the deposit (the webhook contract is ready)
+- Owner payout transfers through a payment provider's payout API (the ledger is shipped)
+- A first-class Razorpay/Stripe adapter (order creation and signature format) on top of the
+  provider-agnostic checkout and webhook contract
 - Recurring availability and full-day hold rules
 - A dedicated email or WhatsApp provider wired to the notification outbox
 - Venue editing and calendar blocking for owners
