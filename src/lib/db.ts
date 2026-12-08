@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { hashPassword } from "./password";
 import { depositFor } from "./payments";
+import { backfillRequestNotifications } from "./notifications";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DB_PATH = process.env.DATABASE_PATH ?? path.join(DATA_DIR, "bookmyvenue.db");
@@ -112,6 +113,32 @@ export function applySchema(db: Database.Database) {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (key, user_id)
     );
+
+    -- Notification outbox: a row is written with the event it describes and stays
+    -- pending until a delivery run marks it sent. (user_id, kind, dedupe_key) makes
+    -- queueing the same event twice a no-op.
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('booking.requested')),
+      dedupe_key TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      body TEXT NOT NULL,
+      action_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'sent', 'failed')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      sent_at TEXT,
+      read_at TEXT,
+      UNIQUE (user_id, kind, dedupe_key)
+    );
+
+    CREATE INDEX IF NOT EXISTS notifications_inbox ON notifications (user_id, id);
+    CREATE INDEX IF NOT EXISTS notifications_unread
+      ON notifications (user_id) WHERE read_at IS NULL;
+    CREATE INDEX IF NOT EXISTS notifications_outbox ON notifications (status, id);
 
     CREATE TABLE IF NOT EXISTS reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -541,6 +568,8 @@ export function getDb(): Database.Database {
   seed(db);
   backfillHoldExpiry(db);
   backfillCoordinates(db);
+  // Owners get an inbox row for every request already waiting on them.
+  backfillRequestNotifications(db);
 
   globalThis.__bmvDb = db;
   return db;
