@@ -16,6 +16,7 @@ import {
   validateSlotBooking,
 } from "@/lib/rules";
 import { cityCentre, geocodeVenueAddress } from "@/lib/geo";
+import { markAllNotificationsRead } from "@/lib/notifications";
 import { availabilityKey, slotLocker } from "@/lib/slots";
 import { uploadVenuePhoto } from "@/lib/storage";
 
@@ -136,6 +137,15 @@ export async function cancelBookingAction(form: FormData) {
   revalidatePath("/dashboard");
   revalidatePath("/owner");
   redirect("/dashboard?cancelled=1");
+}
+
+export async function markNotificationsReadAction() {
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+
+  markAllNotificationsRead(getDb(), user.id);
+  revalidatePath("/owner");
+  redirect(user.role === "owner" ? "/owner" : homeFor(user.role));
 }
 
 export async function respondToBookingAction(form: FormData) {

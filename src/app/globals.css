@@ -599,6 +599,33 @@ textarea {
   margin: 0;
 }
 
+/* ---------- owner inbox ---------- */
+
+.inbox {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.inbox__item {
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.inbox__item:last-child {
+  border-bottom: 0;
+}
+
+.inbox__item--unread {
+  background: #fdf9ef;
+  box-shadow: inset 3px 0 0 var(--forest);
+}
+
+.inbox__foot {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--line);
+}
+
 /* ---------- badges ---------- */
 
 .badge {

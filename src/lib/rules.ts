@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { SLOTS } from "./db";
 import { expireStaleHolds, holdExpiresAt, holdWindowHours } from "./expiry";
+import { notifyBookingRequest } from "./notifications";
 import { refundPayment, settleBookingOnConfirmation } from "./payments";
 import { slotLockKeys, type SlotLock, type SlotLocker } from "./slots";
 
@@ -238,6 +239,17 @@ export async function createBookingGroup(
     }
   }
 
+  // Who should hear about this request: the venue's owner.
+  const owner = db
+    .prepare(
+      `SELECT v.owner_id, v.name AS venue_name, u.name AS renter_name
+       FROM venues v JOIN users u ON u.id = ?
+       WHERE v.id = ?`,
+    )
+    .get(input.renterId, input.venueId) as
+    | { owner_id: number; venue_name: string; renter_name: string }
+    | undefined;
+
   try {
     const groupId = randomUUID();
     const expiresAt = holdExpiresAt(new Date(), holdWindowHours());
@@ -265,6 +277,20 @@ export async function createBookingGroup(
           );
           if (result.changes === 0) throw new SlotTakenError();
           ids.push(Number(result.lastInsertRowid));
+        }
+        // Queue the owner's notification in the same transaction as the hold: either
+        // the request and its outbox row both exist, or neither does.
+        if (owner) {
+          notifyBookingRequest(db, {
+            ownerId: owner.owner_id,
+            groupId,
+            venueName: owner.venue_name,
+            renterName: owner.renter_name,
+            date: input.date,
+            slots,
+            guests: input.guests,
+            total: input.price * slots.length,
+          });
         }
         return ids;
       })();

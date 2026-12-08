@@ -1,0 +1,27 @@
+import { getDb } from "../src/lib/db";
+import { deliverOutbox, outboxTransport, pendingNotificationCount } from "../src/lib/notifications";
+
+/**
+ * Drains the notification outbox once.
+ *
+ * Run it from cron, a systemd timer or any scheduler. Set `NOTIFY_WEBHOOK_URL` to
+ * deliver over HTTP (an email relay, Slack, Zapier); without it each notification is
+ * printed so local runs stay inspectable.
+ */
+async function main() {
+  const db = getDb();
+  const { transport, channel } = outboxTransport();
+  const pending = pendingNotificationCount(db);
+  const summary = await deliverOutbox(db, { transport });
+
+  console.log(
+    `Channel: ${channel}. Pending before run: ${pending}. ` +
+      `Delivered: ${summary.delivered}; retried: ${summary.retried}; failed: ${summary.failed}.`,
+  );
+  db.close();
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+});

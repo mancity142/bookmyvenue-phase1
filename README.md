@@ -30,6 +30,8 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 - Publish a listing with photos, description, capacity, price and amenities
 - Every new listing enters a moderation queue before it appears in search
 - Accept or decline a whole multi-slot request; confirmed bookings block those slots
+- Get a notification the moment a guest requests a slot — in the owner studio inbox and
+  through the delivery outbox
 - See live listings, pending requests, confirmed bookings and confirmed revenue at a glance
 
 **For moderators**
@@ -117,6 +119,7 @@ npm test            # rule tests against an in-memory SQLite fixture
 npm run build       # production build (type checking included)
 npm run start       # serve the production build
 npm run typecheck   # tsc --noEmit
+npm run notify      # flush queued notifications (cron-friendly)
 ```
 
 ### Demo accounts
@@ -146,7 +149,7 @@ has something in it.
 
 ## Tests
 
-`npm test` runs 97 tests in 11 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 122 tests in 31 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -166,6 +169,8 @@ so there is one implementation to keep honest:
 - Pending and rejected listings stay out of search and 404 for guests, other owners and visitors,
   while the owning venue and moderators can still preview them
 - Registration validation, case-insensitive duplicate email detection and scrypt password checks
+- A booking request queues exactly one owner notification, read state is per owner, and the
+  outbox delivers each one once, retries failures and parks them after the attempt limit
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
 request and on `main`.
@@ -194,8 +199,10 @@ src/
     ├── idempotency.ts          # exactly-once keys for POST /api/bookings
     ├── slots.ts                # Redis slot locks + availability cache (memory fallback)
     ├── geo.ts                  # coordinates, haversine, OpenStreetMap helpers
+    ├── notifications.ts        # owner notification outbox + delivery transports
     ├── password.ts             # scrypt hashing
     └── format.ts               # INR / date / slot formatting
+scripts/                        # expire-holds and notify CLI jobs
 public/venues/                  # venue photography shipped with the demo
 data/                           # SQLite database at runtime (git-ignored)
 ```
@@ -208,10 +215,13 @@ venues (id, owner_id → users, slug, name, tagline, description, type, city, ad
         capacity, price_per_slot, amenities JSON, image, latitude, longitude,
         status: pending|approved|rejected)
 bookings (id, venue_id, renter_id, date, slot, guests, total, group_id, note,
-          status: pending|confirmed|declined|cancelled,
+          status: pending|confirmed|declined|cancelled|expired, expires_at,
           payment_status: unpaid|authorised|paid|refunded)
 payments (id, booking_id UNIQUE, provider, reference UNIQUE, amount, status, paid_at)
 idempotency_keys (key + user_id PK, endpoint, request_hash, status, response)
+notifications (id, user_id, kind, dedupe_key, subject, body, action_url,
+               status: pending|sent|failed, attempts, last_error, created_at,
+               sent_at, read_at; UNIQUE(user_id, kind, dedupe_key))
 reviews (id, venue_id, user_id, rating 1–5, comment, UNIQUE(venue_id, user_id))
 ```
 
@@ -296,6 +306,36 @@ against double booking either way.
 | `REDIS_URL` | no | Enables Redis locks/cache; otherwise in-process |
 | `REDIS_PREFIX` | no | Key namespace, defaults to `bmv` |
 
+### Notifications
+
+Every booking request writes one row to the `notifications` outbox in the same transaction
+as the hold, so an owner never misses a request because a delivery attempt failed later.
+The owner studio shows the newest rows with an unread count and a **Mark all as read**
+action; the row itself stays `pending` until something delivers it.
+
+Delivery is a transport, not a hard dependency. With `NOTIFY_WEBHOOK_URL` set, each pending
+row is POSTed as JSON (subject, text, recipient, deep link) to any endpoint that accepts it —
+an email relay, Slack, Zapier, or your own service. Without it, `npm run notify` prints the
+message to stdout so local runs stay inspectable.
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `NOTIFY_WEBHOOK_URL` | no | HTTP endpoint that receives one JSON body per notification |
+
+```bash
+npm run notify     # drain the outbox once; run it from cron or a timer
+```
+
+```json
+{ "event": "booking.requested", "to": "owner@bookmyvenue.com",
+  "subject": "New request for The Amber Banquet", "text": "Riya Nair asked for …",
+  "url": "/owner" }
+```
+
+A failed delivery keeps the row queued and records `last_error`; after five attempts it is
+parked as `failed` instead of retrying forever. Requests that were pending before the outbox
+shipped are backfilled once on boot.
+
 ### Maps and location
 
 Venue coordinates are stored on the listing and drive the OpenStreetMap embed, the `near` distance
@@ -323,13 +363,14 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Redis slot locks and availability cache (in-memory fallback)
 - [x] Venue coordinates, maps and distance search
 - [x] Rule tests (`npm test`) and CI on every pull request
+- [x] Owner notifications for booking requests: inbox + webhook delivery outbox
 
 **Phase 2 candidates** — tracked as issues in this repository
 
 - Owner payout transfers through a payment provider (deposits are collected today)
 - Real PSP checkout sessions in front of the deposit (the webhook contract is ready)
 - Recurring availability and full-day hold rules
-- Email or WhatsApp notifications on request/confirmation
+- A dedicated email or WhatsApp provider wired to the notification outbox
 - Venue editing and calendar blocking for owners
 
 ---

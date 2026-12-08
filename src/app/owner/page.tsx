@@ -1,8 +1,10 @@
 import Link from "next/link";
-import { respondToBookingAction } from "@/app/actions";
+import { markNotificationsReadAction, respondToBookingAction } from "@/app/actions";
 import StatusBadge from "@/components/StatusBadge";
 import { requireUser } from "@/lib/auth";
-import { formatDate, formatPrice, slotLabel } from "@/lib/format";
+import { getDb } from "@/lib/db";
+import { formatDate, formatPrice, formatShortDate, slotLabel } from "@/lib/format";
+import { listNotifications, unreadNotificationCount } from "@/lib/notifications";
 import {
   getOwnerBookings,
   getOwnerVenues,
@@ -49,6 +51,8 @@ export default async function OwnerPage({ searchParams }: Props) {
     0,
   );
   const live = venues.filter((venue) => venue.status === "approved").length;
+  const notices = listNotifications(getDb(), user.id);
+  const unread = unreadNotificationCount(getDb(), user.id);
 
   return (
     <div className="wrap section">
@@ -105,6 +109,51 @@ export default async function OwnerPage({ searchParams }: Props) {
           <div className="stat__value">{formatPrice(deposits)}</div>
         </div>
       </div>
+
+      <section style={{ marginBottom: "2.5rem" }}>
+        <div className="panel__head">
+          <h2 style={{ margin: 0 }}>Notifications</h2>
+          <span className="small muted">
+            {unread === 0 ? "All read" : `${unread} unread`}
+          </span>
+        </div>
+
+        {notices.length === 0 ? (
+          <div className="notice">
+            Nothing yet. A guest request for one of your spaces shows up here.
+          </div>
+        ) : (
+          <div className="panel panel--flush">
+            <ul className="inbox">
+              {notices.map((notice) => (
+                <li
+                  key={notice.id}
+                  className={
+                    notice.read_at ? "inbox__item" : "inbox__item inbox__item--unread"
+                  }
+                >
+                  <div className="row" style={{ justifyContent: "space-between", gap: "0.75rem" }}>
+                    <strong className="small">{notice.subject}</strong>
+                    <span className="small muted nowrap">
+                      {formatShortDate(notice.created_at.slice(0, 10))}
+                    </span>
+                  </div>
+                  <p className="small muted" style={{ margin: "0.25rem 0 0" }}>
+                    {notice.body}
+                  </p>
+                </li>
+              ))}
+            </ul>
+            {unread > 0 && (
+              <form action={markNotificationsReadAction} className="inbox__foot">
+                <button type="submit" className="button button--ghost button--small">
+                  Mark all as read
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+      </section>
 
       <section style={{ marginBottom: "2.5rem" }}>
         <div className="panel__head">
