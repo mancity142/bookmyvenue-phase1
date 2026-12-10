@@ -306,6 +306,7 @@ describe("admin ledger", () => {
       const row = adminLedger(fixture.db)[0];
       assert.equal(row.payout_status, "cancelled");
       assert.equal(row.payment_status, "refunded");
+      assert.equal(row.commission, null, "a refunded booking earns no commission");
       assert.deepEqual(ledgerTotals(fixture.db), {
         gross: 0,
         deposits: 0,
