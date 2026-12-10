@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { capturePayment, getPaymentForBooking, payoutFor, platformFeeFor } from "../src/lib/payments";
-import { listPayouts } from "../src/lib/payouts";
-import { createBookingGroup, respondToBooking } from "../src/lib/rules";
+import { listPayouts, settlePayout } from "../src/lib/payouts";
+import { cancelBooking, createBookingGroup, respondToBooking } from "../src/lib/rules";
 import {
   commissionBps,
   DEFAULT_COMMISSION_BPS,
@@ -15,12 +15,12 @@ import { createFixture, type Fixture } from "./support/fixture";
 
 const DATE = "2030-05-14";
 
-async function confirmedBooking(fixture: Fixture, total = 42000) {
+async function confirmedBooking(fixture: Fixture, total = 42000, slot = "evening") {
   const created = await createBookingGroup(fixture.db, {
     venueId: fixture.banquet,
     renterId: fixture.riya,
     date: DATE,
-    slots: ["evening"],
+    slots: [slot],
     guests: 40,
     price: total,
   });
@@ -113,6 +113,114 @@ describe("commission maths", () => {
     assert.equal(platformFeeFor(-500, 1000), 0);
     assert.equal(platformFeeFor(42000, 0), 0);
     assert.equal(platformFeeFor(42000, -10), 0);
+  });
+});
+
+describe("manual payout settlement", () => {
+  it("marks a pending payout complete with the transfer reference", async () => {
+    const fixture = createFixture();
+    try {
+      const { payment } = await confirmedBooking(fixture);
+      capturePayment(fixture.db, payment.reference);
+      const payout = listPayouts(fixture.db, fixture.maya)[0];
+
+      const settled = settlePayout(fixture.db, payout.id, {
+        reference: "UPI-4402-881",
+        paidBy: fixture.admin,
+      });
+      assert.equal(settled.ok, true);
+      if (!settled.ok) return;
+      assert.deepEqual(settled.value, { reference: "UPI-4402-881", duplicate: false });
+
+      const row = fixture.db
+        .prepare("SELECT status, reference, paid_at, paid_by FROM payouts WHERE id = ?")
+        .get(payout.id) as {
+        status: string;
+        reference: string;
+        paid_at: string | null;
+        paid_by: number | null;
+      };
+      assert.equal(row.status, "paid");
+      assert.equal(row.reference, "UPI-4402-881");
+      assert.equal(row.paid_by, fixture.admin);
+      assert.ok(row.paid_at);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("generates a reference when the operator leaves it blank", async () => {
+    const fixture = createFixture();
+    try {
+      const { payment } = await confirmedBooking(fixture);
+      capturePayment(fixture.db, payment.reference);
+      const payout = listPayouts(fixture.db, fixture.maya)[0];
+
+      const settled = settlePayout(fixture.db, payout.id, { paidBy: fixture.admin });
+      assert.equal(settled.ok, true);
+      if (settled.ok) assert.match(settled.value.reference, /^manual_[0-9a-f-]{36}$/);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("is safe to submit twice", async () => {
+    const fixture = createFixture();
+    try {
+      const { payment } = await confirmedBooking(fixture);
+      capturePayment(fixture.db, payment.reference);
+      const payout = listPayouts(fixture.db, fixture.maya)[0];
+
+      assert.equal(settlePayout(fixture.db, payout.id, { reference: "NEFT-77" }).ok, true);
+      const again = settlePayout(fixture.db, payout.id, { reference: "NEFT-77" });
+      assert.equal(again.ok, true);
+      if (again.ok) assert.deepEqual(again.value, { reference: "NEFT-77", duplicate: true });
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("refuses an unknown or refund-cancelled payout", async () => {
+    const fixture = createFixture();
+    try {
+      assert.equal(settlePayout(fixture.db, 9999).ok, false);
+
+      const { group, payment } = await confirmedBooking(fixture);
+      capturePayment(fixture.db, payment.reference);
+      assert.equal(cancelBooking(fixture.db, group.bookingIds[0], fixture.riya).ok, true);
+
+      const payout = listPayouts(fixture.db, fixture.maya)[0];
+      assert.equal(payout.status, "cancelled");
+      const result = settlePayout(fixture.db, payout.id, { reference: "NEFT-78" });
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.match(result.message, /cancelled by a refund/);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("rejects a transfer reference that is already on another payout", async () => {
+    const fixture = createFixture();
+    try {
+      const { payment } = await confirmedBooking(fixture);
+      capturePayment(fixture.db, payment.reference);
+      const payout = listPayouts(fixture.db, fixture.maya)[0];
+
+      // A second booking, so a second payout, then reuse the first reference.
+      const second = await confirmedBooking(fixture, 42000, "morning");
+      capturePayment(fixture.db, second.payment.reference);
+      const secondPayout = listPayouts(fixture.db, fixture.maya).find(
+        (row) => row.id !== payout.id,
+      );
+      assert.ok(secondPayout);
+
+      assert.equal(settlePayout(fixture.db, payout.id, { reference: "UPI-SAME" }).ok, true);
+      const clash = settlePayout(fixture.db, secondPayout.id, { reference: "UPI-SAME" });
+      assert.equal(clash.ok, false);
+      if (!clash.ok) assert.match(clash.message, /already recorded/);
+    } finally {
+      fixture.close();
+    }
   });
 });
 

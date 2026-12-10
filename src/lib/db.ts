@@ -110,7 +110,9 @@ export function applySchema(db: Database.Database) {
         CHECK (status IN ('pending', 'paid', 'cancelled')),
       reference TEXT UNIQUE,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      paid_at TEXT
+      paid_at TEXT,
+      -- Set when an administrator marks a manual transfer complete.
+      paid_by INTEGER REFERENCES users(id)
     );
 
     CREATE INDEX IF NOT EXISTS payouts_owner ON payouts (owner_id, status);
@@ -208,6 +210,9 @@ export function applySchema(db: Database.Database) {
   // Location data is optional so existing listings keep working without it.
   ensureColumn(db, "venues", "latitude", "REAL");
   ensureColumn(db, "venues", "longitude", "REAL");
+
+  // Payouts settled by hand record which administrator sent the money.
+  ensureColumn(db, "payouts", "paid_by", "INTEGER REFERENCES users(id)");
 }
 
 /**
