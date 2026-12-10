@@ -149,13 +149,15 @@ has something in it.
 3. Back as the guest, open **My bookings** → **Pay deposit** → pay on the checkout page. The
    owner studio then shows the deposit received and the payout queued.
 4. Sign in as `admin@bookmyvenue.com` → approve a listing from the moderation queue.
-5. Try requesting the same slot twice — the second request is rejected with a clear message.
+5. Still as the admin, set a commission (for example 10%) and mark the queued payout complete with
+   any reference. The owner studio now shows that payout as paid, net of the commission.
+6. Try requesting the same slot twice — the second request is rejected with a clear message.
 
 ---
 
 ## Tests
 
-`npm test` runs 134 tests in 34 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 153 tests in 39 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -180,6 +182,10 @@ so there is one implementation to keep honest:
 - A deposit checkout is only opened for the guest who made the request, reopening it reuses the
   same payments, paying it captures every slot once, logs the webhook delivery and queues the
   owner payout; refunds cancel a pending payout and the sweep settles only past events
+- The commission setting is stored in basis points, parsed from the percentage an administrator
+  types, capped at 50%, and applied when a deposit is captured so a later rate change never
+  rewrites an existing payout; the admin ledger shows the split, totals the commission and marks
+  a manual payout complete once, with its transfer reference
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
 request and on `main`.
@@ -198,7 +204,7 @@ src/
 │   ├── dashboard/              # guest bookings
 │   ├── checkout/               # guest deposit checkout page
 │   ├── owner/                  # owner studio + add-venue form
-│   ├── admin/                  # moderation queue + platform stats
+│   ├── admin/                  # moderation, commission settings, payment/payout ledger
 │   ├── api/                    # JSON API: venues, availability, bookings, payments
 │   ├── layout.tsx globals.css  # shell and design system
 ├── components/                 # header, footer, venue card, status badge
@@ -211,7 +217,9 @@ src/
     ├── geo.ts                  # coordinates, haversine, OpenStreetMap helpers
     ├── notifications.ts        # owner notification outbox + delivery transports
     ├── checkout.ts             # deposit checkout sessions and demo settlement
-    ├── payouts.ts              # owner payout ledger and settlement sweep
+    ├── payouts.ts              # owner payout ledger, manual settlement and sweep
+    ├── ledger.ts               # admin payment and payout ledger with commission split
+    ├── settings.ts             # platform settings (flat commission percentage)
     ├── password.ts             # scrypt hashing
     └── format.ts               # INR / date / slot formatting
 scripts/                        # expire-holds, notify and payouts CLI jobs
@@ -231,7 +239,8 @@ bookings (id, venue_id, renter_id, date, slot, guests, total, group_id, note,
           payment_status: unpaid|authorised|paid|refunded)
 payments (id, booking_id UNIQUE, provider, reference UNIQUE, amount, status, paid_at)
 payouts (id, booking_id UNIQUE, owner_id → users, amount, status: pending|paid|cancelled,
-         reference UNIQUE, paid_at)
+         reference UNIQUE, paid_at, paid_by → users — the admin who settled a manual transfer)
+settings (key PK, value, updated_at — the flat commission in basis points)
 payment_events (id, reference, type, duplicate, created_at — webhook delivery audit)
 idempotency_keys (key + user_id PK, endpoint, request_hash, status, response)
 notifications (id, user_id, kind, dedupe_key, subject, body, action_url,
@@ -317,10 +326,16 @@ reference, type and duplicate flag, so settlement is auditable.
 
 ### Owner payouts
 
-Capturing a deposit queues one `payouts` row per booking for the venue (full booking total minus
-the 0% platform fee, `payoutFor` in `src/lib/payments.ts`). The owner studio shows the pending and
+Capturing a deposit queues one `payouts` row per booking for the venue (booking total minus the
+platform commission, `payoutFor` in `src/lib/payments.ts`). The owner studio shows the pending and
 paid totals and each confirmed booking's payout state; a refund cancels the row while it is still
 pending.
+
+The commission is a single flat percentage set on the admin page (`settings.commission_bps`, 0% by
+default). It applies to deposits captured after it is saved; payouts already queued keep the rate
+they were cut at. The admin ledger lists every booking with its deposit, commission split and payout
+state, and its **Mark paid** button records a manual bank/UPI transfer with an optional reference
+(the `payouts.paid_by` column keeps the administrator's id). Marking twice is a no-op.
 
 ```bash
 npm run payouts    # settle payouts whose booking date has passed
@@ -396,6 +411,7 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Deposit collection, refunds and signed, idempotent payment webhooks
 - [x] Guest deposit checkout with a hosted provider link and a demo settlement path
 - [x] Owner payout ledger with a settlement sweep and a webhook delivery audit
+- [x] Configurable flat commission and an admin payment/payout ledger with manual payout settlement
 - [x] Multi-slot booking requests grouped per request
 - [x] JSON booking API with idempotency keys
 - [x] Redis slot locks and availability cache (in-memory fallback)

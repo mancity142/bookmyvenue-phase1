@@ -128,10 +128,16 @@ payment row.
   `authorised` until `POST /api/payments/webhook` verifies the HMAC and captures it.
 - `payment_events` is append-only: every processed `payment.succeeded`/`payment.refunded` is
   recorded with its reference, type and duplicate flag, including retries.
-- Capturing queues a `payouts` row for the venue (`payoutFor`, full total minus the 0% fee).
-  Refunding cancels a pending row. `settleDuePayouts` pays rows whose booking date has passed; only
-  the demo provider moves money locally, while real providers report what an operator must
-  transfer through their payout API (`npm run payouts`).
+- Capturing queues a `payouts` row for the venue (`payoutFor`, booking total minus the commission
+  read from `settings` at that moment). Refunding cancels a pending row. An administrator settles a
+  pending row by hand on `/admin` (`settlePayout`), which records the transfer reference and the
+  `paid_by` admin; submitting the same payout twice is a no-op. `settleDuePayouts` remains the demo
+  sweep for past events; real providers report what an operator must transfer through their payout
+  API (`npm run payouts`).
+- The commission is stored in `settings` as integer basis points (1000 = 10%), set from the admin
+  page and capped at 50%. Because the rate is read at capture, changing it never rewrites a payout
+  that was already queued; `src/lib/ledger.ts` reports the split from the stored payout row rather
+  than recomputing it.
 
 ---
 
@@ -202,7 +208,9 @@ bookings           id, venue_id → venues, renter_id → users, date, slot, gue
 payments           id, booking_id UNIQUE → bookings, provider, reference UNIQUE, amount,
                    currency, status: authorised|paid|refunded|failed, paid_at
 payouts            id, booking_id UNIQUE → bookings, owner_id → users, amount,
-                   status: pending|paid|cancelled, reference UNIQUE, paid_at
+                   status: pending|paid|cancelled, reference UNIQUE, paid_at,
+                   paid_by → users (admin who settled a manual transfer)
+settings           key PK, value, updated_at (commission_bps holds the flat rate in basis points)
 payment_events     id, reference, type, duplicate, created_at (append-only delivery audit)
 idempotency_keys   key + user_id (PK), endpoint, request_hash, status, status_code, response
 notifications      id, user_id → users, kind, dedupe_key, subject, body, action_url,
@@ -226,8 +234,8 @@ Indexes that carry weight:
 - `payment_events (reference, id)` — the delivery audit trail for one payment.
 - `idempotency_keys (key, user_id)` — booking API replays.
 
-Migrations run on boot. `ensureColumn` adds `payment_status`, `group_id` and the venue coordinates
-to databases created before each feature and backfills legacy rows. Hold expiry needed a new value
+Migrations run on boot. `ensureColumn` adds `payment_status`, `group_id`, the venue coordinates and
+`payouts.paid_by` to databases created before each feature and backfills legacy rows. Hold expiry needed a new value
 in the `bookings.status` CHECK constraint, which SQLite cannot alter in place, so `applySchema`
 rebuilds that table inside one transaction (`migrateBookingSchema`): same ids, same rows, same
 references from `payments`, then it recreates the indexes and backfills `expires_at` from
