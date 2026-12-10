@@ -19,7 +19,7 @@ export default async function SiteHeader() {
           <Link href="/#how-it-works">How it works</Link>
           {user?.role === "owner" && <Link href="/owner">Owner studio</Link>}
           {user?.role === "renter" && <Link href="/dashboard">My bookings</Link>}
-          {user?.role === "admin" && <Link href="/admin">Moderation</Link>}
+          {user?.role === "admin" && <Link href="/admin">Admin</Link>}
         </nav>
 
         <div className="site-header__actions">

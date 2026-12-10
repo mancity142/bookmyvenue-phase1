@@ -18,6 +18,8 @@ import {
 } from "@/lib/rules";
 import { cityCentre, geocodeVenueAddress } from "@/lib/geo";
 import { markAllNotificationsRead } from "@/lib/notifications";
+import { settlePayout } from "@/lib/payouts";
+import { parseCommissionPercent, setCommissionBps } from "@/lib/settings";
 import { availabilityKey, slotLocker } from "@/lib/slots";
 import { uploadVenuePhoto } from "@/lib/storage";
 
@@ -281,6 +283,44 @@ export async function moderateVenueAction(form: FormData) {
   revalidatePath("/admin");
   revalidatePath("/venues");
   redirect("/admin?moderated=1");
+}
+
+/**
+ * Saves the flat commission percentage an administrator typed. The rate applies to
+ * deposits captured from now on; payouts already queued keep the rate they were cut
+ * at, so the ledger stays stable.
+ */
+export async function setCommissionAction(form: FormData) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== "admin") redirect("/login?next=/admin");
+
+  const parsed = parseCommissionPercent(text(form, "commission"));
+  if (!parsed.ok) fail("/admin", parsed.message);
+
+  const saved = setCommissionBps(getDb(), parsed.bps);
+  if (!saved.ok) fail("/admin", saved.message);
+
+  revalidatePath("/admin");
+  redirect("/admin?commission=1");
+}
+
+/** Records that an operator has sent an owner's payout by bank or UPI. */
+export async function markPayoutPaidAction(form: FormData) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== "admin") redirect("/login?next=/admin");
+
+  const payoutId = Number(text(form, "payoutId"));
+  if (!Number.isInteger(payoutId) || payoutId < 1) fail("/admin", "That payout was not found.");
+
+  const result = settlePayout(getDb(), payoutId, {
+    reference: text(form, "reference"),
+    paidBy: user.id,
+  });
+  if (!result.ok) fail("/admin", result.message);
+
+  revalidatePath("/admin");
+  revalidatePath("/owner");
+  redirect("/admin?payout=1");
 }
 
 export async function reviewAction(form: FormData) {

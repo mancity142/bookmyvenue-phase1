@@ -1,35 +1,65 @@
 import Link from "next/link";
-import { moderateVenueAction } from "@/app/actions";
+import {
+  markPayoutPaidAction,
+  moderateVenueAction,
+  setCommissionAction,
+} from "@/app/actions";
 import StatusBadge from "@/components/StatusBadge";
 import { requireUser } from "@/lib/auth";
+import { getDb } from "@/lib/db";
 import { formatDate, formatPrice, slotLabel } from "@/lib/format";
-import { getAdminStats, getPendingVenues, getRecentBookings } from "@/lib/queries";
+import { adminLedger, ledgerTotals } from "@/lib/ledger";
+import { getAdminStats, getPendingVenues } from "@/lib/queries";
+import { commissionBps, formatCommissionPercent } from "@/lib/settings";
+import type { PayoutStatus } from "@/lib/payouts";
 
 export const dynamic = "force-dynamic";
 
-export const metadata = { title: "Moderation" };
+export const metadata = { title: "Admin" };
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
+const LEDGER_LIMIT = 40;
+
 function one(value: string | string[] | undefined): string {
   return (Array.isArray(value) ? value[0] : value)?.trim() ?? "";
+}
+
+function payoutLabel(status: PayoutStatus | null): string {
+  if (status === "pending") return "Pending";
+  if (status === "paid") return "Paid";
+  if (status === "cancelled") return "Cancelled";
+  return "—";
 }
 
 export default async function AdminPage({ searchParams }: Props) {
   const user = await requireUser("admin", "/admin");
   const query = await searchParams;
 
+  const db = getDb();
   const stats = getAdminStats();
   const pending = getPendingVenues();
-  const recent = getRecentBookings(8);
+  const totals = ledgerTotals(db);
+  const ledger = adminLedger(db, LEDGER_LIMIT);
+  const rate = commissionBps(db);
 
   return (
     <div className="wrap section">
-      <span className="eyebrow">Platform moderation</span>
-      <h1 style={{ marginBottom: "0.4rem" }}>Keep the marketplace trustworthy</h1>
-      <p className="muted">Review new listings and keep an eye on platform activity, {user.name.split(" ")[0]}.</p>
+      <span className="eyebrow">Platform admin</span>
+      <h1 style={{ marginBottom: "0.4rem" }}>Marketplace control</h1>
+      <p className="muted">
+        Approve listings, set the commission and settle owner payouts, {user.name.split(" ")[0]}.
+      </p>
 
       {one(query.moderated) && <div className="alert alert--success">Listing decision saved.</div>}
+      {one(query.commission) && (
+        <div className="alert alert--success">
+          Commission saved. Deposits captured from now on use {formatCommissionPercent(rate)}.
+        </div>
+      )}
+      {one(query.payout) && (
+        <div className="alert alert--success">Payout marked complete. The owner sees it as paid.</div>
+      )}
       {one(query.error) && <div className="alert alert--error">{one(query.error)}</div>}
 
       <div className="stats" style={{ margin: "1.75rem 0 2.25rem" }}>
@@ -42,22 +72,57 @@ export default async function AdminPage({ searchParams }: Props) {
           <div className="stat__value">{stats.pending}</div>
         </div>
         <div className="stat">
-          <div className="stat__label">Owners / guests</div>
-          <div className="stat__value">
-            {stats.owners} <small>/ {stats.renters}</small>
-          </div>
-        </div>
-        <div className="stat">
-          <div className="stat__label">Bookings confirmed</div>
-          <div className="stat__value">
-            {stats.confirmed} <small>of {stats.bookings}</small>
-          </div>
-        </div>
-        <div className="stat">
           <div className="stat__label">Confirmed GMV</div>
-          <div className="stat__value">{formatPrice(stats.gmv)}</div>
+          <div className="stat__value">{formatPrice(totals.gross)}</div>
+        </div>
+        <div className="stat">
+          <div className="stat__label">Deposits collected</div>
+          <div className="stat__value">{formatPrice(totals.deposits)}</div>
+        </div>
+        <div className="stat">
+          <div className="stat__label">Commission earned</div>
+          <div className="stat__value">{formatPrice(totals.commission)}</div>
+        </div>
+        <div className="stat">
+          <div className="stat__label">Payouts pending</div>
+          <div className="stat__value">{formatPrice(totals.payoutPending)}</div>
         </div>
       </div>
+
+      <section className="panel" style={{ marginBottom: "2.5rem" }}>
+        <div className="split" style={{ alignItems: "flex-start", gap: "2rem" }}>
+          <div style={{ flex: "1 1 380px" }}>
+            <h2 style={{ marginTop: 0 }}>Commission</h2>
+            <p className="muted small">
+              A flat percentage of every booking total. The venue is paid the rest of the booking
+              balance. It applies to deposits captured after you save; payouts already queued keep
+              the rate they were cut at.
+            </p>
+          </div>
+          <div style={{ flex: "0 1 320px" }}>
+            <form action={setCommissionAction} className="stack">
+              <label className="field">
+                <span>Platform commission (%)</span>
+                <input
+                  name="commission"
+                  type="number"
+                  min="0"
+                  max="50"
+                  step="0.01"
+                  required
+                  defaultValue={formatCommissionPercent(rate).replace("%", "")}
+                />
+              </label>
+              <button type="submit" className="button button--accent">
+                Save commission
+              </button>
+              <p className="small muted" style={{ margin: 0 }}>
+                Current rate: <strong>{formatCommissionPercent(rate)}</strong> of each booking total.
+              </p>
+            </form>
+          </div>
+        </div>
+      </section>
 
       <section style={{ marginBottom: "2.5rem" }}>
         <div className="panel__head">
@@ -117,13 +182,17 @@ export default async function AdminPage({ searchParams }: Props) {
 
       <section>
         <div className="panel__head">
-          <h2 style={{ margin: 0 }}>Recent bookings</h2>
-          <Link href="/venues" className="button button--ghost button--small">
-            View marketplace
-          </Link>
+          <h2 style={{ margin: 0 }}>Payments and payouts</h2>
+          <span className="small muted">
+            {formatPrice(totals.payoutPaid)} paid out · {formatPrice(totals.payoutPending)} pending
+          </span>
         </div>
+        <p className="small muted" style={{ marginTop: "-0.3rem" }}>
+          Every reservation with its deposit, the commission split and the payout state. Marking a
+          payout complete records who settled it; the money moves by bank or UPI outside this page.
+        </p>
 
-        {recent.length === 0 ? (
+        {ledger.length === 0 ? (
           <div className="notice">No bookings yet.</div>
         ) : (
           <div className="panel panel--flush">
@@ -132,23 +201,87 @@ export default async function AdminPage({ searchParams }: Props) {
                 <thead>
                   <tr>
                     <th>Venue</th>
+                    <th>Owner</th>
                     <th>Guest</th>
                     <th>Date</th>
-                    <th>Slot</th>
                     <th>Total</th>
-                    <th>Status</th>
+                    <th>Deposit</th>
+                    <th>Commission</th>
+                    <th>Payout</th>
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {recent.map((booking) => (
-                    <tr key={booking.id}>
-                      <td>{booking.venue_name}</td>
-                      <td>{booking.renter_name}</td>
-                      <td className="nowrap">{formatDate(booking.date)}</td>
-                      <td className="nowrap small">{slotLabel(booking.slot)}</td>
-                      <td className="nowrap">{formatPrice(booking.total)}</td>
+                  {ledger.map((row) => (
+                    <tr key={row.booking_id}>
                       <td>
-                        <StatusBadge status={booking.status} />
+                        <div>{row.venue_name}</div>
+                        <div className="small muted">
+                          <StatusBadge status={row.booking_status} />
+                        </div>
+                      </td>
+                      <td>{row.owner_name}</td>
+                      <td>
+                        <div>{row.renter_name}</div>
+                        <div className="small muted">{row.renter_email}</div>
+                      </td>
+                      <td className="nowrap">
+                        <div>{formatDate(row.date)}</div>
+                        <div className="small muted">{slotLabel(row.slot)}</div>
+                      </td>
+                      <td className="nowrap">{formatPrice(row.total)}</td>
+                      <td className="nowrap">
+                        {row.deposit === null ? (
+                          <span className="muted">—</span>
+                        ) : (
+                          <>
+                            {formatPrice(row.deposit)}
+                            <div className="small muted">{row.payment_status}</div>
+                          </>
+                        )}
+                      </td>
+                      <td className="nowrap">
+                        {row.commission === null ? (
+                          <span className="muted">—</span>
+                        ) : (
+                          formatPrice(row.commission)
+                        )}
+                      </td>
+                      <td className="nowrap">
+                        {row.payout_id === null ? (
+                          <span className="muted">—</span>
+                        ) : (
+                          <>
+                            {formatPrice(row.payout_amount ?? 0)}
+                            <div className="small muted">{payoutLabel(row.payout_status)}</div>
+                            {row.payout_reference && (
+                              <div className="small muted">{row.payout_reference}</div>
+                            )}
+                          </>
+                        )}
+                      </td>
+                      <td>
+                        {row.payout_id !== null && row.payout_status === "pending" ? (
+                          <form action={markPayoutPaidAction} className="row" style={{ gap: "0.4rem" }}>
+                            <input type="hidden" name="payoutId" value={row.payout_id} />
+                            <input
+                              name="reference"
+                              placeholder="UPI / NEFT ref"
+                              aria-label="Transfer reference"
+                              maxLength={60}
+                              style={{ width: 130, padding: "0.4rem 0.5rem" }}
+                            />
+                            <button type="submit" className="button button--small">
+                              Mark paid
+                            </button>
+                          </form>
+                        ) : row.payout_status === "paid" ? (
+                          <span className="small muted">Settled</span>
+                        ) : row.payout_status === "cancelled" ? (
+                          <span className="small muted">Refunded</span>
+                        ) : (
+                          <span className="small muted">Awaiting deposit</span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -157,6 +290,9 @@ export default async function AdminPage({ searchParams }: Props) {
             </div>
           </div>
         )}
+        <p className="small muted">
+          Showing the {LEDGER_LIMIT} most recent bookings, newest first.
+        </p>
       </section>
     </div>
   );

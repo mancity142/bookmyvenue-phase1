@@ -2,12 +2,14 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type Database from "better-sqlite3";
 import { cancelPendingPayout, queuePayout } from "./payouts";
 import type { Result } from "./rules";
+import { commissionBps, DEFAULT_COMMISSION_BPS } from "./settings";
 
 /**
  * Deposit slice of Phase 2.
  *
- * The marketplace takes a 25% deposit when an owner confirms a booking, refunds it
- * when the guest cancels, and keeps the platform fee at 0% for now. The rules are
+ * The marketplace takes a 25% deposit when an owner confirms a booking and refunds it
+ * when the guest cancels. The platform keeps a flat commission on the booking total,
+ * set by an administrator in `settings` (0% until they change it). The rules are
  * provider agnostic:
  *
  * - `demo` (the default) captures the deposit locally, so the seeded app works with
@@ -18,7 +20,6 @@ import type { Result } from "./rules";
  * Set `PAYMENTS_ENABLED=false` to turn the whole slice off and keep the Phase 1 flow.
  */
 export const DEPOSIT_RATE = 0.25;
-export const PLATFORM_FEE_RATE = 0;
 export const PAYMENT_STATUSES = ["unpaid", "authorised", "paid", "refunded"] as const;
 export const PAYMENT_PROVIDERS = ["demo"] as const;
 
@@ -54,14 +55,19 @@ export function depositFor(total: number): number {
   return Math.round(total * DEPOSIT_RATE);
 }
 
-export function platformFeeFor(total: number): number {
+/**
+ * Commission on a booking total, in whole rupees. `bps` is the configured rate in
+ * basis points (1000 = 10%), so the rounding never depends on binary floats.
+ */
+export function platformFeeFor(total: number, bps: number = DEFAULT_COMMISSION_BPS): number {
   if (!Number.isFinite(total) || total <= 0) return 0;
-  return Math.round(total * PLATFORM_FEE_RATE);
+  if (!Number.isFinite(bps) || bps <= 0) return 0;
+  return Math.round((total * bps) / 10_000);
 }
 
-/** Booking total the venue owner keeps; the platform fee is 0% for now. */
-export function payoutFor(total: number): number {
-  return Math.max(0, total - platformFeeFor(total));
+/** Booking total the venue owner keeps, after the platform commission. */
+export function payoutFor(total: number, bps: number = DEFAULT_COMMISSION_BPS): number {
+  return Math.max(0, total - platformFeeFor(total, bps));
 }
 
 export function getPaymentByReference(
@@ -159,7 +165,9 @@ export function capturePayment(
       )
       .get(payment.booking_id) as { total: number; owner_id: number } | undefined;
     if (booking) {
-      queuePayout(db, payment.booking_id, booking.owner_id, payoutFor(booking.total));
+      // The rate in force at capture is what this booking owes; a later change to the
+      // setting must not rewrite a ledger row that has already been queued.
+      queuePayout(db, payment.booking_id, booking.owner_id, payoutFor(booking.total, commissionBps(db)));
     }
   })();
 
