@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { adminLedger, ledgerTotals } from "../src/lib/ledger";
 import { capturePayment, getPaymentForBooking, payoutFor, platformFeeFor } from "../src/lib/payments";
 import { listPayouts, settlePayout } from "../src/lib/payouts";
 import { cancelBooking, createBookingGroup, respondToBooking } from "../src/lib/rules";
@@ -218,6 +219,100 @@ describe("manual payout settlement", () => {
       const clash = settlePayout(fixture.db, secondPayout.id, { reference: "UPI-SAME" });
       assert.equal(clash.ok, false);
       if (!clash.ok) assert.match(clash.message, /already recorded/);
+    } finally {
+      fixture.close();
+    }
+  });
+});
+
+describe("admin ledger", () => {
+  it("shows the guest, owner, deposit and commission split for a booking", async () => {
+    const fixture = createFixture();
+    try {
+      setCommissionBps(fixture.db, 1000);
+      const { payment } = await confirmedBooking(fixture);
+      capturePayment(fixture.db, payment.reference);
+
+      const rows = adminLedger(fixture.db);
+      assert.equal(rows.length, 1);
+      const row = rows[0];
+      assert.equal(row.venue_name, "Test Banquet");
+      assert.equal(row.owner_name, "Maya Kapoor");
+      assert.equal(row.renter_name, "Riya Nair");
+      assert.equal(row.booking_status, "confirmed");
+      assert.equal(row.payment_status, "paid");
+      assert.equal(row.total, 42000);
+      assert.equal(row.deposit, 10500);
+      assert.equal(row.payout_amount, 37800);
+      assert.equal(row.payout_status, "pending");
+      assert.equal(row.commission, 4200);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("leaves the commission empty until a deposit is captured", async () => {
+    const fixture = createFixture();
+    try {
+      await confirmedBooking(fixture);
+      const row = adminLedger(fixture.db)[0];
+      assert.equal(row.deposit, 10500, "the deposit is open but not paid");
+      assert.equal(row.payment_status, "authorised");
+      assert.equal(row.payout_id, null);
+      assert.equal(row.commission, null);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("totals the commission and moves a payout from pending to paid", async () => {
+    const fixture = createFixture();
+    try {
+      setCommissionBps(fixture.db, 1000);
+      const { payment } = await confirmedBooking(fixture);
+      capturePayment(fixture.db, payment.reference);
+
+      assert.deepEqual(ledgerTotals(fixture.db), {
+        gross: 42000,
+        deposits: 10500,
+        commission: 4200,
+        payoutPending: 37800,
+        payoutPaid: 0,
+      });
+
+      const payout = listPayouts(fixture.db, fixture.maya)[0];
+      assert.equal(settlePayout(fixture.db, payout.id, { paidBy: fixture.admin }).ok, true);
+
+      assert.deepEqual(ledgerTotals(fixture.db), {
+        gross: 42000,
+        deposits: 10500,
+        commission: 4200,
+        payoutPending: 0,
+        payoutPaid: 37800,
+      });
+      assert.equal(adminLedger(fixture.db)[0].payout_status, "paid");
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("keeps a cancelled payout in the ledger without counting it as owed", async () => {
+    const fixture = createFixture();
+    try {
+      const { group, payment } = await confirmedBooking(fixture);
+      capturePayment(fixture.db, payment.reference);
+      cancelBooking(fixture.db, group.bookingIds[0], fixture.riya);
+
+      const row = adminLedger(fixture.db)[0];
+      assert.equal(row.payout_status, "cancelled");
+      assert.equal(row.payment_status, "refunded");
+      assert.deepEqual(ledgerTotals(fixture.db), {
+        gross: 0,
+        deposits: 0,
+        commission: 0,
+        payoutPending: 0,
+        payoutPaid: 0,
+      });
     } finally {
       fixture.close();
     }
