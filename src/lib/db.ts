@@ -115,6 +115,14 @@ export function applySchema(db: Database.Database) {
 
     CREATE INDEX IF NOT EXISTS payouts_owner ON payouts (owner_id, status);
 
+    -- Operator-controlled platform settings, such as the flat commission percentage.
+    -- Kept as key/value text so a new setting needs no migration.
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     -- Append-only audit of processed payment deliveries, including replays.
     CREATE TABLE IF NOT EXISTS payment_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
