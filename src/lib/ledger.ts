@@ -65,7 +65,11 @@ export function adminLedger(
 
   return rows.map((row) => ({
     ...row,
-    commission: row.payout_amount === null ? null : row.total - row.payout_amount,
+    // A payout cancelled by a refund was never earned, so the row shows no split.
+    commission:
+      row.payout_amount === null || row.payout_status === "cancelled"
+        ? null
+        : row.total - row.payout_amount,
   }));
 }
 
