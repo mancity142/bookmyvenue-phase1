@@ -82,11 +82,27 @@ curl -X POST http://127.0.0.1:3000/api/bookings \
 A replay returns the stored `201` with `Idempotent-Replayed: true`; reusing a key with a different
 body is `409`. Validation errors are `422`, a taken or locked slot is `409`.
 
-### Seeded data
+### Demo data, and real data
 
-On an empty database the seed creates 6 users, 8 venues (6 approved, 2 pending) across 6 cities, 2
-bookings and 3 reviews. The confirmed booking already has its settled ₹4,625 deposit. Venue
-addresses, cities and coordinates are real places; everything else is demo content.
+The demo marketplace is for local development only. On an empty database, and only when demo data
+is on, the seed creates 6 users, 8 venues (6 approved, 2 pending) across 6 cities, 2 bookings and 3
+reviews. The confirmed booking already has its settled ₹4,625 deposit. Venue addresses, cities and
+coordinates are real places; everything else is demo content.
+
+Demo data is on when `NODE_ENV` is not `production` and off in production, so a deployed database
+starts empty and fills with real listings, guests and payments only. `SEED_DEMO_DATA=true` turns the
+seed back on, and `SEED_DEMO_DATA=false` turns it off locally:
+
+| `NODE_ENV` | `SEED_DEMO_DATA` | Demo data |
+| --- | --- | --- |
+| anything else | unset | on |
+| `production` | unset | off |
+| any | `true` / `yes` / `1` | on |
+| any | `false` / `no` / `0` / `off` | off |
+
+The default `demo` payment provider and its `demo_seed_*` references are local stand-ins. Point a
+deployed instance at a real provider with `PAYMENT_CHECKOUT_URL` and `PAYMENT_WEBHOOK_SECRET`; see
+[Deposits and payment webhooks](#deposits-and-payment-webhooks).
 
 ---
 
@@ -126,7 +142,7 @@ npm run notify      # flush queued notifications (cron-friendly)
 npm run payouts     # settle payouts for events that have happened
 ```
 
-### Demo accounts
+### Demo accounts (local development only)
 
 Seeded with password `Password123!`
 
@@ -139,7 +155,7 @@ Seeded with password `Password123!`
 
 The seed also includes six live venues across six cities, two listings waiting in the moderation
 queue, three reviews and two bookings (one confirmed with its deposit settled) so every dashboard
-has something in it.
+has something in it. These accounts do not exist in production.
 
 ### Try the full loop
 
@@ -260,6 +276,27 @@ Slots are fixed blocks: **Morning 9:00–13:00**, **Afternoon 14:00–18:00**, *
 
 The app is a single Next.js server with a local SQLite file, so it needs a host with a persistent
 filesystem (a VM, a Docker host, Fly.io with a volume, or a self-managed box).
+
+With `NODE_ENV=production` the demo marketplace is not seeded, so the first deploy starts with an
+empty database and no accounts. Create the first administrator from the command line — this writes
+no demo rows:
+
+```bash
+ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='a-long-password' npm run create-admin
+```
+
+Running it again for the same email resets that account's password and keeps the admin role.
+
+The rest of the first-deploy checklist:
+
+1. Set `SESSION_SECRET` to a long random value, and point `DATABASE_PATH` at the persistent volume.
+2. Run `npm run build` and `npm run start`, behind HTTPS — session cookies are `secure` in production.
+3. Support the marketplace with real sign-ups: owners publish listings, and the admin approves them.
+4. Schedule the three jobs. `npm run expire-holds` at least hourly, `npm run notify` every few
+   minutes, `npm run payouts` once a day.
+5. Set a commission on `/admin` before capturing real deposits; the default is 0%.
+6. Wire a real payment provider (`PAYMENT_PROVIDER`, `PAYMENT_CHECKOUT_URL`,
+   `PAYMENT_WEBHOOK_SECRET`) so no real guest sees the demo checkout.
 
 For a serverless platform the remaining swap is the database: replace `src/lib/db.ts` with a
 Postgres client (the SQL in `queries.ts` is deliberately conservative; the only SQLite-specific
