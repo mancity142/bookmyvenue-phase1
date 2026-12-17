@@ -615,18 +615,34 @@ function backfillCoordinates(db: Database.Database) {
   }
 }
 
-export function getDb(): Database.Database {
-  if (globalThis.__bmvDb) return globalThis.__bmvDb;
+/**
+ * The demo marketplace (users, venues, bookings, reviews) is for local development.
+ * A production database starts empty, so the only rows in it are real listings,
+ * real guests and real payments. Set `SEED_DEMO_DATA=true` to seed anyway.
+ */
+export function demoSeedEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  const flag = env.SEED_DEMO_DATA?.trim().toLowerCase();
+  if (flag === "true" || flag === "1" || flag === "yes") return true;
+  if (flag) return false;
+  return env.NODE_ENV !== "production";
+}
 
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-  const db = new Database(DB_PATH);
+/** Opens (and migrates) the database. The demo seed only runs when asked for. */
+export function openDb(options: { seedDemo?: boolean; path?: string } = {}): Database.Database {
+  const file = options.path ?? DB_PATH;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new Database(file);
   applySchema(db);
-  seed(db);
+  if (options.seedDemo ?? demoSeedEnabled()) seed(db);
   backfillHoldExpiry(db);
   backfillCoordinates(db);
   // Owners get an inbox row for every request already waiting on them.
   backfillRequestNotifications(db);
-
-  globalThis.__bmvDb = db;
   return db;
+}
+
+export function getDb(): Database.Database {
+  if (globalThis.__bmvDb) return globalThis.__bmvDb;
+  globalThis.__bmvDb = openDb();
+  return globalThis.__bmvDb;
 }
