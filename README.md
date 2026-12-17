@@ -157,7 +157,7 @@ has something in it.
 
 ## Tests
 
-`npm test` runs 171 tests in 43 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 172 tests in 43 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -345,16 +345,17 @@ group's first payment row. Reopening checkout reuses that order; it never opens 
    with the order id and the public key id. The browser never marks the deposit paid; it returns
    to the local page and waits for the webhook.
 3. **Webhook.** In the Razorpay dashboard, add `https://<your-host>/api/payments/webhook`,
-   subscribe to `payment.captured` and `refund.processed` (and optionally `refund.created`), and
-   set a webhook secret of 32+ characters as `RAZORPAY_WEBHOOK_SECRET`.
+   subscribe to `payment.captured` and `refund.processed`, and set a webhook secret of 32+
+   characters as `RAZORPAY_WEBHOOK_SECRET`.
    - `X-Razorpay-Signature` is checked against the HMAC-SHA256 hex digest of the raw body before
      anything is read. A missing secret returns `503`; a bad signature returns `401`.
    - `payment.captured` (and `order.paid`) settles every deposit row in the booking group. The
      paid amount must equal the summed deposit, the currency must be INR, and the matched
      payment must have been opened with Razorpay. The Razorpay payment id is stored on the rows
      so a refund can find them.
-   - `refund.processed` (and `refund.created`) refunds the group's deposit and cancels a pending
-     payout. Any refund event refunds the whole deposit row; partial refunds are not modelled.
+   - `refund.processed` refunds the group's deposit and cancels a pending payout. Any processed
+     refund refunds the whole deposit row; partial refunds are not modelled. `refund.created`
+     (and `refund.failed`) do not change anything, because a created refund can still fail.
    - Other Razorpay events are acknowledged with `200 { "received": true, "ignored": true }` so
      Razorpay does not retry them.
    - Replays return `{ "received": true, "duplicate": true }` and change nothing. Every handled

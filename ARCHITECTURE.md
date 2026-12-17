@@ -130,9 +130,10 @@ payment row.
   and public key id. `POST /api/payments/webhook` accepts Razorpay's `X-Razorpay-Signature`
   (HMAC-SHA256 of the raw body with `RAZORPAY_WEBHOOK_SECRET`): `payment.captured`/`order.paid`
   settle every row of the matched order's group after checking the amount (paise) and INR
-  currency, and `refund.processed`/`refund.created` refund the group. The payment id is stored in
-  `payments.provider_payment_id` so refund events match the rows. Both events call the same
-  `handleWebhookEvent` as the generic contract, so the audit and payout rules are shared.
+  currency, and `refund.processed` refunds the group. `refund.created` and `refund.failed` are
+  acknowledged but ignored, because a created refund can still fail. The payment id is stored in
+  `payments.provider_payment_id` so refund events match the rows. Both handled events call the
+  same `handleWebhookEvent` as the generic contract, so the audit and payout rules are shared.
 - Any other provider uses `PAYMENT_CHECKOUT_URL` (`{reference}`, `{amount}`) and the deposit stays
   `authorised` until `POST /api/payments/webhook` verifies the HMAC and captures it.
 - `payment_events` is append-only: every processed `payment.succeeded`/`payment.refunded` is
@@ -299,7 +300,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 171 tests over 43 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 172 tests over 43 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, uploads (local HTTP stub),
