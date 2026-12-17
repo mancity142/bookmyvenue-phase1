@@ -16,9 +16,11 @@ import type { Result } from "./rules";
  *   one. The order notes also carry our deposit reference and booking group id.
  * - Webhooks: Razorpay signs the raw body with HMAC-SHA256 (webhook secret) and
  *   sends it as `X-Razorpay-Signature`. `payment.captured` settles every deposit
- *   row in the group; `refund.processed` refunds them. Both go through
- *   `handleWebhookEvent`, so the same payment_events audit, payout queue and
- *   idempotency apply as the generic provider contract.
+ *   row in the group; `refund.processed` refunds them. `refund.created` is only
+ *   a request and can still fail, so it is acknowledged but does not mark the
+ *   deposit refunded. Both handled events go through `handleWebhookEvent`, so
+ *   the same payment_events audit, payout queue and idempotency apply as the
+ *   generic provider contract.
  *
  * The demo provider stays the default when `PAYMENT_PROVIDER` is unset.
  */
@@ -257,6 +259,7 @@ export type RazorpayRefundEntity = {
   id?: string;
   payment_id?: string;
   amount?: number;
+  currency?: string;
   status?: string;
   notes?: unknown;
 };
@@ -433,7 +436,10 @@ export function applyRazorpayWebhook(
     return settleRazorpayPayment(db, entity);
   }
 
-  if (event === "refund.processed" || event === "refund.created") {
+  // Only a processed refund is final. `refund.created` (and `refund.failed`) can
+  // still fail, so they fall through to the ignored acknowledgement below and
+  // never mark the deposit refunded.
+  if (event === "refund.processed") {
     const entity = payload.payload?.refund?.entity;
     if (!entity) return { ok: false, message: "The webhook has no refund entity." };
     return refundRazorpayPayment(db, entity);

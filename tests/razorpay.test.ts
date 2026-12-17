@@ -548,6 +548,116 @@ describe("razorpay webhook handling", () => {
     }
   });
 
+  it("does not mark a deposit refunded on refund.created", async () => {
+    const fixture = createFixture();
+    try {
+      const group = await groupWithOrder(fixture);
+      assert.equal(
+        applyRazorpayWebhook(fixture.db, {
+          event: "payment.captured",
+          payload: {
+            payment: {
+              entity: {
+                id: "pay_PENDING_REFUND",
+                order_id: "order_ABC123",
+                amount: 1050000,
+                currency: "INR",
+                status: "captured",
+              },
+            },
+          },
+        }).ok,
+        true,
+      );
+
+      const created = applyRazorpayWebhook(fixture.db, {
+        event: "refund.created",
+        payload: {
+          refund: {
+            entity: {
+              id: "rfnd_MAY_FAIL",
+              payment_id: "pay_PENDING_REFUND",
+              amount: 1050000,
+              currency: "INR",
+              status: "created",
+            },
+          },
+        },
+      });
+      assert.equal(created.ok, true);
+      if (created.ok) {
+        assert.equal(created.value.handled, false);
+        assert.equal(created.value.duplicate, false);
+      }
+
+      // The deposit and its payout stay as they were: the refund is not final yet.
+      const rows = fixture.db
+        .prepare(
+          `SELECT p.status FROM payments p JOIN bookings b ON b.id = p.booking_id
+           WHERE b.group_id = ?`,
+        )
+        .all(group.groupId) as { status: string }[];
+      assert.deepEqual(
+        rows.map((row) => row.status),
+        ["paid"],
+      );
+      assert.ok(listPayouts(fixture.db, fixture.maya).every((payout) => payout.status === "pending"));
+
+      // A refund that later fails also leaves the deposit paid.
+      const failed = applyRazorpayWebhook(fixture.db, {
+        event: "refund.failed",
+        payload: {
+          refund: {
+            entity: {
+              id: "rfnd_MAY_FAIL",
+              payment_id: "pay_PENDING_REFUND",
+              status: "failed",
+            },
+          },
+        },
+      });
+      assert.equal(failed.ok, true);
+      if (failed.ok) assert.equal(failed.value.handled, false);
+
+      // Only refund.processed marks the deposit refunded and cancels the payout.
+      const processed = applyRazorpayWebhook(fixture.db, {
+        event: "refund.processed",
+        payload: {
+          refund: {
+            entity: {
+              id: "rfnd_MAY_FAIL",
+              payment_id: "pay_PENDING_REFUND",
+              amount: 1050000,
+              currency: "INR",
+              status: "processed",
+            },
+          },
+        },
+      });
+      assert.equal(processed.ok, true);
+      if (processed.ok) {
+        assert.equal(processed.value.handled, true);
+        assert.equal(processed.value.duplicate, false);
+      }
+
+      const refundedRows = fixture.db
+        .prepare(
+          `SELECT p.status FROM payments p JOIN bookings b ON b.id = p.booking_id
+           WHERE b.group_id = ?`,
+        )
+        .all(group.groupId) as { status: string }[];
+      assert.deepEqual(
+        refundedRows.map((row) => row.status),
+        ["refunded"],
+      );
+      assert.ok(
+        listPayouts(fixture.db, fixture.maya).every((payout) => payout.status === "cancelled"),
+      );
+    } finally {
+      fixture.close();
+    }
+  });
+
   it("acknowledges events this app does not handle", async () => {
     const fixture = createFixture();
     try {
