@@ -213,6 +213,17 @@ export function applySchema(db: Database.Database) {
 
   // Payouts settled by hand record which administrator sent the money.
   ensureColumn(db, "payouts", "paid_by", "INTEGER REFERENCES users(id)");
+
+  // Hosted gateway handles (for example a Razorpay order id and payment id) so a
+  // signed webhook can be matched back to the deposit rows it settles.
+  ensureColumn(db, "payments", "provider_order_id", "TEXT");
+  ensureColumn(db, "payments", "provider_payment_id", "TEXT");
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS payments_provider_order
+      ON payments (provider_order_id) WHERE provider_order_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS payments_provider_payment
+      ON payments (provider_payment_id) WHERE provider_payment_id IS NOT NULL;
+  `);
 }
 
 /**
