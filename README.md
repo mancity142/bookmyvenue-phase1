@@ -157,7 +157,7 @@ has something in it.
 
 ## Tests
 
-`npm test` runs 153 tests in 39 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 171 tests in 43 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -237,7 +237,8 @@ venues (id, owner_id → users, slug, name, tagline, description, type, city, ad
 bookings (id, venue_id, renter_id, date, slot, guests, total, group_id, note,
           status: pending|confirmed|declined|cancelled|expired, expires_at,
           payment_status: unpaid|authorised|paid|refunded)
-payments (id, booking_id UNIQUE, provider, reference UNIQUE, amount, status, paid_at)
+payments (id, booking_id UNIQUE, provider, reference UNIQUE, amount, status, paid_at,
+          provider_order_id, provider_payment_id — Razorpay order and payment handles)
 payouts (id, booking_id UNIQUE, owner_id → users, amount, status: pending|paid|cancelled,
          reference UNIQUE, paid_at, paid_by → users — the admin who settled a manual transfer)
 settings (key PK, value, updated_at — the flat commission in basis points)
@@ -300,7 +301,11 @@ call returns the same reference, so a retried request never opens a second depos
 
 - The built-in `demo` provider settles the whole request locally through the same
   `payment.succeeded` handler the webhook route uses, so there is no separate demo-only path.
-- A real provider is handed off to `PAYMENT_CHECKOUT_URL`; its signed webhook captures the deposit.
+- `razorpay` is a first-class adapter: checkout creates one Razorpay order for the summed deposit,
+  the local checkout page opens Razorpay's checkout for it, and Razorpay's signed webhooks capture
+  or refund the deposit. See [Razorpay](#razorpay).
+- Any other provider is handed off to `PAYMENT_CHECKOUT_URL`; its signed webhook captures the
+  deposit.
 - Cancelling a confirmed booking refunds the deposit and cancels the pending payout.
 - `PAYMENTS_ENABLED=false` returns to the plain Phase 1 flow; the seeded demo keeps working.
 
@@ -310,8 +315,11 @@ call returns the same reference, so a retried request never opens a second depos
 | `PAYMENT_PROVIDER` | no | Defaults to `demo`; a real provider leaves the deposit `authorised` until its webhook lands |
 | `PAYMENT_CHECKOUT_URL` | for a real provider | Hosted checkout, with `{reference}` and `{amount}` placeholders; only http(s) links are used |
 | `PAYMENT_WEBHOOK_SECRET` | for webhooks | Shared secret for `POST /api/payments/webhook` |
+| `RAZORPAY_KEY_ID` | for Razorpay | Razorpay public key id (`rzp_live_…` or `rzp_test_…`) |
+| `RAZORPAY_KEY_SECRET` | for Razorpay | Razorpay key secret, used only on the server to create orders |
+| `RAZORPAY_WEBHOOK_SECRET` | for Razorpay webhooks | Secret set on the Razorpay webhook, used to check `X-Razorpay-Signature` |
 
-A PSP drives the same records by calling `POST /api/payments/webhook` with
+A generic PSP drives the same records by calling `POST /api/payments/webhook` with
 `X-Payment-Signature: <hmac-sha256 hex of the raw body>`:
 
 ```json
@@ -323,6 +331,37 @@ idempotent — replaying an event returns `{ "received": true, "duplicate": true
 nothing. Requests without a configured secret return `503`; a bad or missing signature returns
 `401`. Every processed delivery, including a replay, is appended to `payment_events` with its
 reference, type and duplicate flag, so settlement is auditable.
+
+### Razorpay
+
+Set `PAYMENT_PROVIDER=razorpay` and the three `RAZORPAY_*` variables. The demo provider stays the
+default when `PAYMENT_PROVIDER` is unset, so local development needs no keys.
+
+1. **Order.** Opening the deposit checkout (`/checkout/<reference>` or
+   `POST /api/payments/checkout`) creates one Razorpay order for the summed deposit, in paise.
+   Our reference and booking group id go in the order notes, and the order id is stored on the
+group's first payment row. Reopening checkout reuses that order; it never opens a second one.
+2. **Checkout.** The local checkout page loads Razorpay's hosted checkout script and opens it
+   with the order id and the public key id. The browser never marks the deposit paid; it returns
+   to the local page and waits for the webhook.
+3. **Webhook.** In the Razorpay dashboard, add `https://<your-host>/api/payments/webhook`,
+   subscribe to `payment.captured` and `refund.processed` (and optionally `refund.created`), and
+   set a webhook secret of 32+ characters as `RAZORPAY_WEBHOOK_SECRET`.
+   - `X-Razorpay-Signature` is checked against the HMAC-SHA256 hex digest of the raw body before
+     anything is read. A missing secret returns `503`; a bad signature returns `401`.
+   - `payment.captured` (and `order.paid`) settles every deposit row in the booking group. The
+     paid amount must equal the summed deposit, the currency must be INR, and the matched
+     payment must have been opened with Razorpay. The Razorpay payment id is stored on the rows
+     so a refund can find them.
+   - `refund.processed` (and `refund.created`) refunds the group's deposit and cancels a pending
+     payout. Any refund event refunds the whole deposit row; partial refunds are not modelled.
+   - Other Razorpay events are acknowledged with `200 { "received": true, "ignored": true }` so
+     Razorpay does not retry them.
+   - Replays return `{ "received": true, "duplicate": true }` and change nothing. Every handled
+     delivery is logged in `payment_events`.
+
+With `PAYMENT_PROVIDER=razorpay`, `npm run payouts` still only reports what is due. Owner payouts
+are settled by hand on `/admin` until a Razorpay payout API transfer is built.
 
 ### Owner payouts
 
@@ -418,12 +457,12 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Venue coordinates, maps and distance search
 - [x] Rule tests (`npm test`) and CI on every pull request
 - [x] Owner notifications for booking requests: inbox + webhook delivery outbox
+- [x] Razorpay adapter: order creation, signed webhook (captured and refunded), demo fallback
 
 **Phase 2 candidates** — tracked as issues in this repository
 
 - Owner payout transfers through a payment provider's payout API (the ledger is shipped)
-- A first-class Razorpay/Stripe adapter (order creation and signature format) on top of the
-  provider-agnostic checkout and webhook contract
+- A Stripe adapter on the same contract (Razorpay is shipped)
 - Recurring availability and full-day hold rules
 - A dedicated email or WhatsApp provider wired to the notification outbox
 - Venue editing and calendar blocking for owners
