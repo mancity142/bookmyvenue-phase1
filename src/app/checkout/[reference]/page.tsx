@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { payDepositAction } from "@/app/actions";
+import RazorpayCheckoutButton from "@/components/RazorpayCheckoutButton";
 import { requireUser } from "@/lib/auth";
 import { CHECKOUT_PATH, getCheckoutView } from "@/lib/checkout";
 import { getDb } from "@/lib/db";
 import { formatDate, formatPrice, slotLabel } from "@/lib/format";
+import { ensureRazorpayOrder, type RazorpayCheckoutOrder } from "@/lib/razorpay";
 
 export const dynamic = "force-dynamic";
 
@@ -29,13 +31,23 @@ export default async function CheckoutPage({ params, searchParams }: Props) {
   const query = await searchParams;
   const user = await requireUser(undefined, `${CHECKOUT_PATH}/${reference}`);
 
-  const view = getCheckoutView(getDb(), reference);
+  const db = getDb();
+  const view = getCheckoutView(db, reference);
   if (!view) notFound();
   if (view.renterId !== user.id) redirect("/dashboard");
   if (user.role !== "renter") redirect("/owner");
 
   const paid = one(query.paid) !== "";
   const error = one(query.error);
+
+  // A Razorpay deposit needs one gateway order; reopening the page reuses it.
+  let razorpay: RazorpayCheckoutOrder | null = null;
+  let razorpayError = "";
+  if (view.status === "open" && view.provider === "razorpay") {
+    const order = await ensureRazorpayOrder(db, { groupId: view.groupId });
+    if (order.ok) razorpay = order.value;
+    else razorpayError = order.message;
+  }
 
   return (
     <div className="wrap section">
@@ -118,6 +130,27 @@ export default async function CheckoutPage({ params, searchParams }: Props) {
                 <code> payment.succeeded </code>delivery, exactly as a real provider would send it.
               </p>
             </>
+          ) : view.provider === "razorpay" ? (
+            razorpay ? (
+              <>
+                <RazorpayCheckoutButton
+                  keyId={razorpay.keyId}
+                  orderId={razorpay.orderId}
+                  amount={razorpay.amount}
+                  name="BookMyVenue"
+                  description={`Deposit for ${view.venue.name}`}
+                  reference={view.reference}
+                />
+                <p className="small muted" style={{ margin: "0.9rem 0 0" }}>
+                  You will pay {formatPrice(view.amount)} on Razorpay&apos;s secure checkout.
+                  The deposit is confirmed here as soon as Razorpay&apos;s signed webhook arrives.
+                </p>
+              </>
+            ) : (
+              <div className="notice">
+                {razorpayError || "Razorpay checkout is not available right now."}
+              </div>
+            )
           ) : view.url ? (
             <>
               <a href={view.url} className="button button--accent button--block">

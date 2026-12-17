@@ -124,6 +124,16 @@ payment row.
   which loops the group's authorised rows through `handleWebhookEvent` — the same function the
   signed webhook route calls — so demo settlement is captured, idempotent and audited exactly like
   a provider delivery.
+- `razorpay` stays on the local page too. `ensureRazorpayOrder` creates one Razorpay order for
+  the summed deposit (paise), stores its id as `payments.provider_order_id` on the group's first
+  row and reuses it on every reopen. The page opens Razorpay's hosted checkout with the order id
+  and public key id. `POST /api/payments/webhook` accepts Razorpay's `X-Razorpay-Signature`
+  (HMAC-SHA256 of the raw body with `RAZORPAY_WEBHOOK_SECRET`): `payment.captured`/`order.paid`
+  settle every row of the matched order's group after checking the amount (paise) and INR
+  currency, and `refund.processed` refunds the group. `refund.created` and `refund.failed` are
+  acknowledged but ignored, because a created refund can still fail. The payment id is stored in
+  `payments.provider_payment_id` so refund events match the rows. Both handled events call the
+  same `handleWebhookEvent` as the generic contract, so the audit and payout rules are shared.
 - Any other provider uses `PAYMENT_CHECKOUT_URL` (`{reference}`, `{amount}`) and the deposit stays
   `authorised` until `POST /api/payments/webhook` verifies the HMAC and captures it.
 - `payment_events` is append-only: every processed `payment.succeeded`/`payment.refunded` is
@@ -206,7 +216,8 @@ bookings           id, venue_id → venues, renter_id → users, date, slot, gue
                    payment_status: unpaid|authorised|paid|refunded, note,
                    expires_at (UTC deadline for a live hold; null once confirmed)
 payments           id, booking_id UNIQUE → bookings, provider, reference UNIQUE, amount,
-                   currency, status: authorised|paid|refunded|failed, paid_at
+                   currency, status: authorised|paid|refunded|failed, paid_at,
+                   provider_order_id, provider_payment_id (Razorpay order and payment ids)
 payouts            id, booking_id UNIQUE → bookings, owner_id → users, amount,
                    status: pending|paid|cancelled, reference UNIQUE, paid_at,
                    paid_by → users (admin who settled a manual transfer)
@@ -276,6 +287,8 @@ cities and coordinates are real places.
 | `REDIS_URL` | no | Enables Redis locks/cache; otherwise in-process |
 | `REDIS_PREFIX` | no | Key namespace, defaults to `bmv` |
 | `PAYMENTS_ENABLED`, `PAYMENT_PROVIDER`, `PAYMENT_WEBHOOK_SECRET` | no / webhooks | Deposit slice |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | for Razorpay | Create one checkout order per deposit group |
+| `RAZORPAY_WEBHOOK_SECRET` | for Razorpay webhooks | Verify `X-Razorpay-Signature` on `POST /api/payments/webhook` |
 | `S3_*` | no | Cover-photo uploads |
 | `GEOCODING_ENABLED` | no | `false` skips Nominatim when creating a listing |
 | `BOOKING_HOLD_HOURS` | no | How long a pending request holds its slots, in hours; defaults to `48` |
@@ -287,7 +300,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 134 tests over 34 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 172 tests over 43 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, uploads (local HTTP stub),
