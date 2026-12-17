@@ -1,6 +1,7 @@
 import { errorJson, json, sessionUser } from "@/lib/api";
 import { createDepositCheckout } from "@/lib/checkout";
 import { getDb } from "@/lib/db";
+import { ensureRazorpayOrder } from "@/lib/razorpay";
 
 export const dynamic = "force-dynamic";
 
@@ -31,11 +32,19 @@ export async function POST(request: Request) {
   const groupId = typeof payload.groupId === "string" ? payload.groupId.trim() : "";
   if (!groupId) return errorJson("groupId is required.", 400);
 
-  const checkout = createDepositCheckout(getDb(), { groupId, renterId: user.id });
+  const db = getDb();
+  const checkout = createDepositCheckout(db, { groupId, renterId: user.id });
   if (!checkout.ok) {
     const status = checkout.message === "That booking was not found." ? 404 : 409;
     return errorJson(checkout.message, status);
   }
 
-  return json({ deposit: checkout.value }, 200);
+  let deposit = checkout.value;
+  if (deposit.provider === "razorpay" && deposit.status === "open") {
+    const order = await ensureRazorpayOrder(db, { groupId: deposit.groupId });
+    if (!order.ok) return errorJson(order.message, 502);
+    deposit = { ...deposit, orderId: order.value.orderId, keyId: order.value.keyId };
+  }
+
+  return json({ deposit }, 200);
 }
