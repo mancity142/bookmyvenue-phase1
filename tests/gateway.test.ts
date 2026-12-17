@@ -52,22 +52,32 @@ describe("checkout urls", () => {
 
   it("fills the configured provider template", () => {
     assert.equal(
-      checkoutUrlFor("rzp_1", 10500, {
-        PAYMENT_PROVIDER: "razorpay",
+      checkoutUrlFor("pi_1", 10500, {
+        PAYMENT_PROVIDER: "stripe",
         PAYMENT_CHECKOUT_URL: "https://pay.example/{reference}?amount={amount}",
       }),
-      "https://pay.example/rzp_1?amount=10500",
+      "https://pay.example/pi_1?amount=10500",
     );
   });
 
   it("ignores a missing or non-http checkout link", () => {
-    assert.equal(checkoutUrlFor("rzp_1", 100, { PAYMENT_PROVIDER: "razorpay" }), null);
+    assert.equal(checkoutUrlFor("pi_1", 100, { PAYMENT_PROVIDER: "stripe" }), null);
     assert.equal(
-      checkoutUrlFor("rzp_1", 100, {
-        PAYMENT_PROVIDER: "razorpay",
+      checkoutUrlFor("pi_1", 100, {
+        PAYMENT_PROVIDER: "stripe",
         PAYMENT_CHECKOUT_URL: "javascript:alert(1)",
       }),
       null,
+    );
+  });
+
+  it("keeps a Razorpay deposit on the local checkout page for the in-page checkout", () => {
+    assert.equal(
+      checkoutUrlFor("razorpay_1", 10500, {
+        PAYMENT_PROVIDER: "razorpay",
+        PAYMENT_CHECKOUT_URL: "https://pay.example/{reference}",
+      }),
+      "/checkout/razorpay_1",
     );
   });
 });
@@ -182,7 +192,7 @@ describe("deposit checkout", () => {
 
       assert.equal(result.value.provider, "razorpay");
       assert.equal(result.value.status, "open");
-      assert.match(result.value.url ?? "", /^https:\/\/pay\.example\/razorpay_/);
+      assert.match(result.value.url ?? "", /^\/checkout\/razorpay_/);
 
       const paid = payDeposit(fixture.db, result.value.reference, fixture.riya);
       assert.equal(paid.ok, false);
