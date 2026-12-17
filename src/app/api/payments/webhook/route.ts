@@ -6,6 +6,12 @@ import {
   WEBHOOK_EVENT_TYPES,
   type WebhookEvent,
 } from "@/lib/payments";
+import {
+  applyRazorpayWebhook,
+  RAZORPAY_WEBHOOK_HEADER,
+  verifyRazorpaySignature,
+  type RazorpayWebhookPayload,
+} from "@/lib/razorpay";
 
 export const dynamic = "force-dynamic";
 
@@ -14,11 +20,52 @@ type Payload = { type?: string; reference?: string };
 /**
  * PSP -> BookMyVenue payment events.
  *
- * The body is verified against `PAYMENT_WEBHOOK_SECRET` before anything is read, and
- * the handler is idempotent: replaying `payment.succeeded` for a reference that is
- * already paid returns `duplicate: true` and changes nothing.
+ * Two signed contracts share the route:
+ *
+ * - Razorpay (`X-Razorpay-Signature`, HMAC-SHA256 of the raw body with
+ *   `RAZORPAY_WEBHOOK_SECRET`): `payment.captured` settles the deposit and
+ *   `refund.processed` refunds it. The body is translated to the same internal
+ *   events, so the audit trail and payout rules are shared.
+ * - Any other provider (`X-Payment-Signature`, HMAC-SHA256 with
+ *   `PAYMENT_WEBHOOK_SECRET`): `{ type, reference }` events.
+ *
+ * Both are idempotent: replaying an event that is already applied returns
+ * `duplicate: true` and changes nothing.
  */
 export async function POST(request: Request) {
+  const rawBody = await request.text();
+
+  const razorpaySignature = request.headers.get(RAZORPAY_WEBHOOK_HEADER);
+  if (razorpaySignature !== null || request.headers.get("x-razorpay-event-id") !== null) {
+    const razorpaySecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    if (!razorpaySecret) {
+      return NextResponse.json(
+        { error: "Razorpay webhooks are not configured on this server." },
+        { status: 503 },
+      );
+    }
+    if (!verifyRazorpaySignature(rawBody, razorpaySignature, razorpaySecret)) {
+      return NextResponse.json({ error: "Invalid signature." }, { status: 401 });
+    }
+
+    let razorpayPayload: RazorpayWebhookPayload;
+    try {
+      razorpayPayload = JSON.parse(rawBody) as RazorpayWebhookPayload;
+    } catch {
+      return NextResponse.json({ error: "Body must be JSON." }, { status: 400 });
+    }
+
+    const result = applyRazorpayWebhook(getDb(), razorpayPayload);
+    if (!result.ok) {
+      const status = result.message === "That payment was not found." ? 404 : 400;
+      return NextResponse.json({ error: result.message }, { status });
+    }
+    if (!result.value.handled) {
+      return NextResponse.json({ received: true, ignored: true });
+    }
+    return NextResponse.json({ received: true, duplicate: result.value.duplicate });
+  }
+
   const secret = process.env.PAYMENT_WEBHOOK_SECRET;
   if (!secret) {
     return NextResponse.json(
@@ -27,7 +74,6 @@ export async function POST(request: Request) {
     );
   }
 
-  const rawBody = await request.text();
   if (!verifyWebhookSignature(rawBody, request.headers.get("x-payment-signature"), secret)) {
     return NextResponse.json({ error: "Invalid signature." }, { status: 401 });
   }
