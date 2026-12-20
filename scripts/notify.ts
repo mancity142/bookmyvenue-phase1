@@ -5,8 +5,9 @@ import { deliverOutbox, outboxTransport, pendingNotificationCount } from "../src
  * Drains the notification outbox once.
  *
  * Run it from cron, a systemd timer or any scheduler. Set `NOTIFY_WEBHOOK_URL` to
- * deliver over HTTP (an email relay, Slack, Zapier); without it each notification is
- * printed so local runs stay inspectable.
+ * deliver over HTTP (an email relay, Slack, Zapier), or `RESEND_API_KEY` and
+ * `NOTIFY_EMAIL_FROM` to send email through Resend; without either each notification
+ * is printed so local runs stay inspectable.
  */
 async function main() {
   const db = getDb();

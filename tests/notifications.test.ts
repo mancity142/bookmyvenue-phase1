@@ -3,12 +3,15 @@ import { describe, it } from "node:test";
 import {
   backfillRequestNotifications,
   deliverOutbox,
+  emailTransport,
   listNotifications,
   markAllNotificationsRead,
   MAX_DELIVERY_ATTEMPTS,
   notifyBookingRequest,
+  outboxTransport,
   pendingNotificationCount,
   pendingNotifications,
+  RESEND_API_URL,
   unreadNotificationCount,
   type BookingRequestNotice,
 } from "../src/lib/notifications";
@@ -228,5 +231,99 @@ describe("owner notifications for booking requests", () => {
     } finally {
       fixture.close();
     }
+  });
+
+  it("sends a pending notification as an email through Resend", async () => {
+    const fixture = createFixture();
+    try {
+      await request(fixture);
+      const [queued] = pendingNotifications(fixture.db);
+      const calls: { url: string; init?: RequestInit }[] = [];
+      const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(url), init });
+        return new Response(JSON.stringify({ id: "email_123" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      const summary = await deliverOutbox(fixture.db, {
+        transport: emailTransport(
+          { apiKey: "re_test_key", from: "BookMyVenue <notify@bookmyvenue.com>" },
+          fakeFetch,
+        ),
+      });
+      assert.deepEqual(summary, { delivered: 1, retried: 0, failed: 0 });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, RESEND_API_URL);
+      assert.equal(calls[0].init?.method, "POST");
+      assert.deepEqual(calls[0].init?.headers, {
+        authorization: "Bearer re_test_key",
+        "content-type": "application/json",
+      });
+      assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
+        from: "BookMyVenue <notify@bookmyvenue.com>",
+        to: ["maya@test.local"],
+        subject: queued.subject,
+        text: queued.body,
+      });
+      assert.equal(listNotifications(fixture.db, fixture.maya)[0].status, "sent");
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("keeps a row pending when the email provider rejects it or has no recipient", async () => {
+    const fixture = createFixture();
+    try {
+      await request(fixture);
+      const rejecting = (async () =>
+        new Response(JSON.stringify({ name: "validation_error", message: "bad from" }), {
+          status: 422,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch;
+
+      const first = await deliverOutbox(fixture.db, {
+        transport: emailTransport({ apiKey: "re_test_key", from: "notify@bookmyvenue.com" }, rejecting),
+      });
+      assert.deepEqual(first, { delivered: 0, retried: 1, failed: 0 });
+      const [row] = pendingNotifications(fixture.db);
+      assert.equal(row.status, "pending");
+      assert.equal(row.last_error, "Email provider returned HTTP 422");
+
+      const noRecipient = emailTransport(
+        { apiKey: "re_test_key", from: "notify@bookmyvenue.com" },
+        (() => {
+          throw new Error("the provider must not be called without a recipient");
+        }) as unknown as typeof fetch,
+      );
+      await assert.rejects(async () => {
+        await noRecipient({ ...row, recipient_email: null });
+      }, /no recipient email/);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("picks the outbox channel: webhook, then Resend email, then console", () => {
+    assert.equal(outboxTransport({}).channel, "console");
+    assert.equal(outboxTransport({ NOTIFY_WEBHOOK_URL: "https://relay.test/hook" }).channel, "webhook");
+    assert.equal(
+      outboxTransport({
+        NOTIFY_WEBHOOK_URL: "https://relay.test/hook",
+        RESEND_API_KEY: "re_test_key",
+        NOTIFY_EMAIL_FROM: "notify@bookmyvenue.com",
+      }).channel,
+      "webhook",
+    );
+    assert.equal(
+      outboxTransport({ RESEND_API_KEY: "re_test_key", NOTIFY_EMAIL_FROM: "notify@bookmyvenue.com" })
+        .channel,
+      "email",
+    );
+    assert.throws(
+      () => outboxTransport({ RESEND_API_KEY: "re_test_key" }),
+      /NOTIFY_EMAIL_FROM/,
+    );
   });
 });
