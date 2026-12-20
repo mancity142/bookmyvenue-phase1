@@ -135,6 +135,18 @@ payment row.
   acknowledged but ignored, because a created refund can still fail. The payment id is stored in
   `payments.provider_payment_id` so refund events match the rows. Both handled events call the
   same `handleWebhookEvent` as the generic contract, so the audit and payout rules are shared.
+- `stripe` also stays on the local page. `ensureStripeSession` creates one Stripe Checkout
+  Session for the summed deposit in paise (INR), stores its id as `payments.provider_order_id`
+  on the group's first row, and reuses an open session on every reopen (an expired session is
+  replaced). The page links to `session.url`; the session and its PaymentIntent carry our
+  reference and group id in their metadata. `POST /api/payments/webhook` accepts Stripe's
+  `Stripe-Signature` (`t=<timestamp>,v1=<hex>`, HMAC-SHA256 of `<timestamp>.<raw body>` with
+  `STRIPE_WEBHOOK_SECRET`, five-minute tolerance): a paid `checkout.session.completed` (or
+  `checkout.session.async_payment_succeeded`) settles every row of the matched group after
+  checking the amount (paise) and INR currency, and `charge.refunded` refunds the group (partial
+  refunds are not modelled). The PaymentIntent id is stored in `payments.provider_payment_id` so
+  refund events match the rows. `APP_URL` sets the return-link base, falling back to the request
+  host.
 - Any other provider uses `PAYMENT_CHECKOUT_URL` (`{reference}`, `{amount}`) and the deposit stays
   `authorised` until `POST /api/payments/webhook` verifies the HMAC and captures it.
 - `payment_events` is append-only: every processed `payment.succeeded`/`payment.refunded` is
@@ -218,7 +230,8 @@ bookings           id, venue_id → venues, renter_id → users, date, slot, gue
                    expires_at (UTC deadline for a live hold; null once confirmed)
 payments           id, booking_id UNIQUE → bookings, provider, reference UNIQUE, amount,
                    currency, status: authorised|paid|refunded|failed, paid_at,
-                   provider_order_id, provider_payment_id (Razorpay order and payment ids)
+                   provider_order_id, provider_payment_id (hosted order/session and payment
+                   handles: Razorpay order/payment ids, Stripe session/PaymentIntent ids)
 payouts            id, booking_id UNIQUE → bookings, owner_id → users, amount,
                    status: pending|paid|cancelled, reference UNIQUE, paid_at,
                    paid_by → users (admin who settled a manual transfer)
@@ -290,6 +303,8 @@ cities and coordinates are real places.
 | `PAYMENTS_ENABLED`, `PAYMENT_PROVIDER`, `PAYMENT_WEBHOOK_SECRET` | no / webhooks | Deposit slice |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | for Razorpay | Create one checkout order per deposit group |
 | `RAZORPAY_WEBHOOK_SECRET` | for Razorpay webhooks | Verify `X-Razorpay-Signature` on `POST /api/payments/webhook` |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | for Stripe | Create one Checkout Session per deposit group; verify `Stripe-Signature` on `POST /api/payments/webhook` |
+| `APP_URL` | no | Public base URL for Stripe's return links; defaults to the request host |
 | `S3_*` | no | Cover-photo uploads |
 | `GEOCODING_ENABLED` | no | `false` skips Nominatim when creating a listing |
 | `BOOKING_HOLD_HOURS` | no | How long a pending request holds its slots, in hours; defaults to `48` |
@@ -302,10 +317,11 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 178 tests over 43 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 206 tests over 47 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
-geo maths and geocoding fallbacks, deposits and webhook replay, uploads (local HTTP stub),
+geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
+(stubbed HTTP, signature checks), uploads (local HTTP stub),
 moderation visibility, hold expiry (deadlines, whole-group release, deposits refunded once, and
 the table rebuild against a pre-expiry database), and notifications (one row per request, owner
 only, per-user read state, once-only delivery, retries and the attempt limit, boot backfill).

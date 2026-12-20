@@ -173,7 +173,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 178 tests in 43 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 206 tests in 47 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -198,6 +198,9 @@ so there is one implementation to keep honest:
 - A deposit checkout is only opened for the guest who made the request, reopening it reuses the
   same payments, paying it captures every slot once, logs the webhook delivery and queues the
   owner payout; refunds cancel a pending payout and the sweep settles only past events
+- The Stripe adapter creates one session per deposit group with form-encoded paise amounts,
+  checks `Stripe-Signature` with a timestamp tolerance, captures on a paid completed session and
+  refunds on `charge.refunded`, rejecting wrong amounts, currencies and providers
 - The commission setting is stored in basis points, parsed from the percentage an administrator
   types, capped at 50%, and applied when a deposit is captured so a later rate change never
   rewrites an existing payout; the admin ledger shows the split, totals the commission and marks
@@ -254,7 +257,7 @@ bookings (id, venue_id, renter_id, date, slot, guests, total, group_id, note,
           status: pending|confirmed|declined|cancelled|expired, expires_at,
           payment_status: unpaid|authorised|paid|refunded)
 payments (id, booking_id UNIQUE, provider, reference UNIQUE, amount, status, paid_at,
-          provider_order_id, provider_payment_id — Razorpay order and payment handles)
+          provider_order_id, provider_payment_id — hosted order/session and payment handles)
 payouts (id, booking_id UNIQUE, owner_id → users, amount, status: pending|paid|cancelled,
          reference UNIQUE, paid_at, paid_by → users — the admin who settled a manual transfer)
 settings (key PK, value, updated_at — the flat commission in basis points)
@@ -341,6 +344,9 @@ call returns the same reference, so a retried request never opens a second depos
 - `razorpay` is a first-class adapter: checkout creates one Razorpay order for the summed deposit,
   the local checkout page opens Razorpay's checkout for it, and Razorpay's signed webhooks capture
   or refund the deposit. See [Razorpay](#razorpay).
+- `stripe` is a second first-class adapter: checkout creates one Stripe Checkout Session for the
+  summed deposit, the local checkout page links to Stripe's hosted checkout, and Stripe's signed
+  webhooks capture or refund the deposit. See [Stripe](#stripe).
 - Any other provider is handed off to `PAYMENT_CHECKOUT_URL`; its signed webhook captures the
   deposit.
 - Cancelling a confirmed booking refunds the deposit and cancels the pending payout.
@@ -355,6 +361,9 @@ call returns the same reference, so a retried request never opens a second depos
 | `RAZORPAY_KEY_ID` | for Razorpay | Razorpay public key id (`rzp_live_…` or `rzp_test_…`) |
 | `RAZORPAY_KEY_SECRET` | for Razorpay | Razorpay key secret, used only on the server to create orders |
 | `RAZORPAY_WEBHOOK_SECRET` | for Razorpay webhooks | Secret set on the Razorpay webhook, used to check `X-Razorpay-Signature` |
+| `STRIPE_SECRET_KEY` | for Stripe | Stripe secret key (`sk_live_…` or `sk_test_…`), used only on the server |
+| `STRIPE_WEBHOOK_SECRET` | for Stripe webhooks | Signing secret (`whsec_…`) of the Stripe webhook, used to check `Stripe-Signature` |
+| `APP_URL` | no | Public base URL for Stripe's return links; defaults to the request host |
 
 A generic PSP drives the same records by calling `POST /api/payments/webhook` with
 `X-Payment-Signature: <hmac-sha256 hex of the raw body>`:
@@ -400,6 +409,42 @@ group's first payment row. Reopening checkout reuses that order; it never opens 
 
 With `PAYMENT_PROVIDER=razorpay`, `npm run payouts` still only reports what is due. Owner payouts
 are settled by hand on `/admin` until a Razorpay payout API transfer is built.
+
+### Stripe
+
+Set `PAYMENT_PROVIDER=stripe`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. The demo provider
+stays the default when `PAYMENT_PROVIDER` is unset.
+
+1. **Checkout Session.** Opening the deposit checkout (`/checkout/<reference>` or
+   `POST /api/payments/checkout`) creates one Stripe Checkout Session for the summed deposit in
+   paise (INR). Our reference and booking group id go in the session and PaymentIntent metadata,
+   and the reference is also the `client_reference_id`. The session id is stored as
+   `payments.provider_order_id` on the group's first payment row. Reopening checkout reuses an
+   open session instead of creating a second one; an expired session is replaced with a new one.
+2. **Checkout.** The local checkout page links to Stripe's hosted checkout (`session.url`). The
+   browser never marks the deposit paid; Stripe returns to the local page and waits for the
+   webhook. `APP_URL` sets the base for the return links (for example
+   `https://bookmyvenue.example`); without it the request host is used.
+3. **Webhook.** In the Stripe dashboard, add `https://<your-host>/api/payments/webhook`,
+   subscribe to `checkout.session.completed` and `charge.refunded`, and set the signing secret as
+   `STRIPE_WEBHOOK_SECRET`.
+   - `Stripe-Signature` (`t=<timestamp>,v1=<hex>`) is checked against the HMAC-SHA256 of
+     `<timestamp>.<raw body>` before anything is read. Signatures older or newer than five minutes
+     are rejected. A missing secret returns `503`; a bad signature returns `401`.
+   - A paid `checkout.session.completed` (and `checkout.session.async_payment_succeeded`) settles
+     every deposit row in the group. The paid amount must equal the summed deposit, the currency
+     must be INR, and the matched payment must have been opened with Stripe. The PaymentIntent id
+     is stored on the rows so a refund can find them. A session that is not `paid` yet is
+     acknowledged and ignored.
+   - `charge.refunded` refunds the group's deposit and cancels a pending payout. Partial refunds
+     are not modelled: any refund of the charge refunds the whole deposit row.
+   - Other Stripe events are acknowledged with `200 { "received": true, "ignored": true }` so
+     Stripe does not retry them.
+   - Replays return `{ "received": true, "duplicate": true }` and change nothing. Every handled
+     delivery is logged in `payment_events`.
+
+With `PAYMENT_PROVIDER=stripe`, `npm run payouts` still only reports what is due. Owner payouts
+are settled by hand on `/admin` until a payout API transfer is built.
 
 ### Owner payouts
 
@@ -507,11 +552,11 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Razorpay adapter: order creation, signed webhook (captured and refunded), demo fallback
 - [x] Email delivery through Resend for the notification outbox, with the webhook and console
   fallbacks
+- [x] Stripe adapter: hosted Checkout Session, signed webhook (capture and refund), demo fallback
 
 **Phase 2 candidates** — tracked as issues in this repository
 
 - Owner payout transfers through a payment provider's payout API (the ledger is shipped)
-- A Stripe adapter on the same contract (Razorpay is shipped)
 - Recurring availability and full-day hold rules
 - A WhatsApp provider wired to the notification outbox (email is shipped)
 - Venue editing and calendar blocking for owners
