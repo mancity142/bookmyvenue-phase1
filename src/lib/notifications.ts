@@ -11,7 +11,8 @@ import { holdWindowHours, sqlTimestamp } from "./expiry";
  *
  * Delivery is a transport function rather than a hard dependency on an email provider:
  * `NOTIFY_WEBHOOK_URL` posts the notification to any endpoint that accepts JSON (an
- * email relay, Slack, Zapier), and without it the flush prints to stdout.
+ * email relay, Slack, Zapier); with `RESEND_API_KEY` and `NOTIFY_EMAIL_FROM` set it is
+ * sent as an email through Resend's HTTP API; without either the flush prints to stdout.
  */
 
 /** Attempts before a notification is parked as `failed` instead of retried. */
@@ -286,6 +287,37 @@ export function webhookTransport(
   };
 }
 
+/** Resend's send-email endpoint; one POST per notification, no SDK needed. */
+export const RESEND_API_URL = "https://api.resend.com/emails";
+
+/**
+ * Sends one plain-text email per notification through Resend. A missing recipient or a
+ * non-2xx response throws, so `deliverOutbox` keeps the row pending and records the reason.
+ */
+export function emailTransport(
+  options: { apiKey: string; from: string },
+  fetchImpl: typeof fetch = fetch,
+): NotificationTransport {
+  return async (notification) => {
+    const to = notification.recipient_email?.trim();
+    if (!to) throw new Error("The notification has no recipient email.");
+    const response = await fetchImpl(RESEND_API_URL, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${options.apiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        from: options.from,
+        to: [to],
+        subject: notification.subject,
+        text: notification.body,
+      }),
+    });
+    if (!response.ok) throw new Error(`Email provider returned HTTP ${response.status}`);
+  };
+}
+
 /** Development fallback: print what would have been sent. */
 export function consoleTransport(
   write: (line: string) => void = (line) => console.log(line),
@@ -301,9 +333,18 @@ export function consoleTransport(
 /** The transport the app and the CLI use for this environment. */
 export function outboxTransport(
   env: Record<string, string | undefined> = process.env,
-): { transport: NotificationTransport; channel: "webhook" | "console" } {
+): { transport: NotificationTransport; channel: "webhook" | "email" | "console" } {
   const url = env.NOTIFY_WEBHOOK_URL?.trim();
-  return url
-    ? { transport: webhookTransport(url), channel: "webhook" }
-    : { transport: consoleTransport(), channel: "console" };
+  if (url) return { transport: webhookTransport(url), channel: "webhook" };
+
+  const apiKey = env.RESEND_API_KEY?.trim();
+  if (apiKey) {
+    const from = env.NOTIFY_EMAIL_FROM?.trim();
+    if (!from) {
+      throw new Error("Set NOTIFY_EMAIL_FROM to a verified sender address when RESEND_API_KEY is set.");
+    }
+    return { transport: emailTransport({ apiKey, from }), channel: "email" };
+  }
+
+  return { transport: consoleTransport(), channel: "console" };
 }

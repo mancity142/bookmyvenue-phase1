@@ -173,7 +173,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 175 tests in 43 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 178 tests in 43 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -441,14 +441,23 @@ as the hold, so an owner never misses a request because a delivery attempt faile
 The owner studio shows the newest rows with an unread count and a **Mark all as read**
 action; the row itself stays `pending` until something delivers it.
 
-Delivery is a transport, not a hard dependency. With `NOTIFY_WEBHOOK_URL` set, each pending
-row is POSTed as JSON (subject, text, recipient, deep link) to any endpoint that accepts it —
-an email relay, Slack, Zapier, or your own service. Without it, `npm run notify` prints the
-message to stdout so local runs stay inspectable.
+Delivery is a transport, not a hard dependency. The channel is picked in this order:
+
+1. With `NOTIFY_WEBHOOK_URL` set, each pending row is POSTed as JSON (subject, text, recipient,
+   deep link) to any endpoint that accepts it — an email relay, Slack, Zapier, or your own
+   service.
+2. With `RESEND_API_KEY` and `NOTIFY_EMAIL_FROM` set, each pending row is sent as a plain-text
+   email through [Resend](https://resend.com)'s HTTP API. `NOTIFY_EMAIL_FROM` must be an
+   address on a domain verified in the Resend dashboard. `RESEND_API_KEY` without
+   `NOTIFY_EMAIL_FROM` stops `npm run notify` with a clear error instead of parking rows.
+3. Without either, `npm run notify` prints the message to stdout so local runs stay
+   inspectable.
 
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `NOTIFY_WEBHOOK_URL` | no | HTTP endpoint that receives one JSON body per notification |
+| `RESEND_API_KEY` | for email | Resend API key (`re_…`), used only on the server |
+| `NOTIFY_EMAIL_FROM` | for email | Verified sender, e.g. `BookMyVenue <notify@your-domain.com>` |
 
 ```bash
 npm run notify     # drain the outbox once; run it from cron or a timer
@@ -496,13 +505,15 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Rule tests (`npm test`) and CI on every pull request
 - [x] Owner notifications for booking requests: inbox + webhook delivery outbox
 - [x] Razorpay adapter: order creation, signed webhook (captured and refunded), demo fallback
+- [x] Email delivery through Resend for the notification outbox, with the webhook and console
+  fallbacks
 
 **Phase 2 candidates** — tracked as issues in this repository
 
 - Owner payout transfers through a payment provider's payout API (the ledger is shipped)
 - A Stripe adapter on the same contract (Razorpay is shipped)
 - Recurring availability and full-day hold rules
-- A dedicated email or WhatsApp provider wired to the notification outbox
+- A WhatsApp provider wired to the notification outbox (email is shipped)
 - Venue editing and calendar blocking for owners
 
 ---
