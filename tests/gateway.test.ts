@@ -53,7 +53,7 @@ describe("checkout urls", () => {
   it("fills the configured provider template", () => {
     assert.equal(
       checkoutUrlFor("pi_1", 10500, {
-        PAYMENT_PROVIDER: "stripe",
+        PAYMENT_PROVIDER: "payu",
         PAYMENT_CHECKOUT_URL: "https://pay.example/{reference}?amount={amount}",
       }),
       "https://pay.example/pi_1?amount=10500",
@@ -61,10 +61,10 @@ describe("checkout urls", () => {
   });
 
   it("ignores a missing or non-http checkout link", () => {
-    assert.equal(checkoutUrlFor("pi_1", 100, { PAYMENT_PROVIDER: "stripe" }), null);
+    assert.equal(checkoutUrlFor("pi_1", 100, { PAYMENT_PROVIDER: "payu" }), null);
     assert.equal(
       checkoutUrlFor("pi_1", 100, {
-        PAYMENT_PROVIDER: "stripe",
+        PAYMENT_PROVIDER: "payu",
         PAYMENT_CHECKOUT_URL: "javascript:alert(1)",
       }),
       null,
@@ -78,6 +78,16 @@ describe("checkout urls", () => {
         PAYMENT_CHECKOUT_URL: "https://pay.example/{reference}",
       }),
       "/checkout/razorpay_1",
+    );
+  });
+
+  it("keeps a Stripe deposit on the local checkout page before the hosted redirect", () => {
+    assert.equal(
+      checkoutUrlFor("stripe_1", 10500, {
+        PAYMENT_PROVIDER: "stripe",
+        PAYMENT_CHECKOUT_URL: "https://pay.example/{reference}",
+      }),
+      "/checkout/stripe_1",
     );
   });
 });

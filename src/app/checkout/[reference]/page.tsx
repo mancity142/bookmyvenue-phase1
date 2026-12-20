@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { payDepositAction } from "@/app/actions";
 import RazorpayCheckoutButton from "@/components/RazorpayCheckoutButton";
@@ -7,6 +8,7 @@ import { CHECKOUT_PATH, getCheckoutView } from "@/lib/checkout";
 import { getDb } from "@/lib/db";
 import { formatDate, formatPrice, slotLabel } from "@/lib/format";
 import { ensureRazorpayOrder, type RazorpayCheckoutOrder } from "@/lib/razorpay";
+import { ensureStripeSession, siteBaseUrl, type StripeCheckoutOrder } from "@/lib/stripe";
 
 export const dynamic = "force-dynamic";
 
@@ -47,6 +49,19 @@ export default async function CheckoutPage({ params, searchParams }: Props) {
     const order = await ensureRazorpayOrder(db, { groupId: view.groupId });
     if (order.ok) razorpay = order.value;
     else razorpayError = order.message;
+  }
+
+  // A Stripe deposit needs one Checkout Session; reopening the page reuses an open one.
+  let stripe: StripeCheckoutOrder | null = null;
+  let stripeError = "";
+  if (view.status === "open" && view.provider === "stripe") {
+    const requestHeaders = await headers();
+    const session = await ensureStripeSession(db, {
+      groupId: view.groupId,
+      baseUrl: siteBaseUrl(requestHeaders),
+    });
+    if (session.ok) stripe = session.value;
+    else stripeError = session.message;
   }
 
   return (
@@ -149,6 +164,22 @@ export default async function CheckoutPage({ params, searchParams }: Props) {
             ) : (
               <div className="notice">
                 {razorpayError || "Razorpay checkout is not available right now."}
+              </div>
+            )
+          ) : view.provider === "stripe" ? (
+            stripe ? (
+              <>
+                <a href={stripe.url} className="button button--accent button--block">
+                  Pay {formatPrice(view.amount)} with Stripe
+                </a>
+                <p className="small muted" style={{ margin: "0.9rem 0 0" }}>
+                  You will pay {formatPrice(view.amount)} on Stripe&apos;s secure checkout.
+                  The deposit is confirmed here as soon as Stripe&apos;s signed webhook arrives.
+                </p>
+              </>
+            ) : (
+              <div className="notice">
+                {stripeError || "Stripe checkout is not available right now."}
               </div>
             )
           ) : view.url ? (

@@ -12,6 +12,12 @@ import {
   verifyRazorpaySignature,
   type RazorpayWebhookPayload,
 } from "@/lib/razorpay";
+import {
+  applyStripeWebhook,
+  STRIPE_WEBHOOK_HEADER,
+  verifyStripeSignature,
+  type StripeWebhookPayload,
+} from "@/lib/stripe";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +32,9 @@ type Payload = { type?: string; reference?: string };
  *   `RAZORPAY_WEBHOOK_SECRET`): `payment.captured` settles the deposit and
  *   `refund.processed` refunds it. The body is translated to the same internal
  *   events, so the audit trail and payout rules are shared.
+ * - Stripe (`Stripe-Signature`, HMAC-SHA256 of `<timestamp>.<raw body>` with
+ *   `STRIPE_WEBHOOK_SECRET`): a paid `checkout.session.completed` settles the
+ *   deposit and `charge.refunded` refunds it, through the same internal events.
  * - Any other provider (`X-Payment-Signature`, HMAC-SHA256 with
  *   `PAYMENT_WEBHOOK_SECRET`): `{ type, reference }` events.
  *
@@ -56,6 +65,37 @@ export async function POST(request: Request) {
     }
 
     const result = applyRazorpayWebhook(getDb(), razorpayPayload);
+    if (!result.ok) {
+      const status = result.message === "That payment was not found." ? 404 : 400;
+      return NextResponse.json({ error: result.message }, { status });
+    }
+    if (!result.value.handled) {
+      return NextResponse.json({ received: true, ignored: true });
+    }
+    return NextResponse.json({ received: true, duplicate: result.value.duplicate });
+  }
+
+  const stripeSignature = request.headers.get(STRIPE_WEBHOOK_HEADER);
+  if (stripeSignature !== null) {
+    const stripeSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!stripeSecret) {
+      return NextResponse.json(
+        { error: "Stripe webhooks are not configured on this server." },
+        { status: 503 },
+      );
+    }
+    if (!verifyStripeSignature(rawBody, stripeSignature, stripeSecret)) {
+      return NextResponse.json({ error: "Invalid signature." }, { status: 401 });
+    }
+
+    let stripePayload: StripeWebhookPayload;
+    try {
+      stripePayload = JSON.parse(rawBody) as StripeWebhookPayload;
+    } catch {
+      return NextResponse.json({ error: "Body must be JSON." }, { status: 400 });
+    }
+
+    const result = applyStripeWebhook(getDb(), stripePayload);
     if (!result.ok) {
       const status = result.message === "That payment was not found." ? 404 : 400;
       return NextResponse.json({ error: result.message }, { status });

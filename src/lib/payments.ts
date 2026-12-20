@@ -21,7 +21,7 @@ import { commissionBps, DEFAULT_COMMISSION_BPS } from "./settings";
  */
 export const DEPOSIT_RATE = 0.25;
 export const PAYMENT_STATUSES = ["unpaid", "authorised", "paid", "refunded"] as const;
-export const PAYMENT_PROVIDERS = ["demo", "razorpay"] as const;
+export const PAYMENT_PROVIDERS = ["demo", "razorpay", "stripe"] as const;
 
 export type BookingPaymentStatus = (typeof PAYMENT_STATUSES)[number];
 export type PaymentRowStatus = "authorised" | "paid" | "refunded" | "failed";
@@ -37,9 +37,9 @@ export type Payment = {
   created_at: string;
   updated_at: string;
   paid_at: string | null;
-  /** Razorpay order id covering this deposit row (set when the guest opens checkout). */
+  /** Hosted gateway handle covering this deposit row (Razorpay order id or Stripe Checkout Session id). */
   provider_order_id: string | null;
-  /** Razorpay payment id that settled this row, used to match refund webhooks. */
+  /** Hosted payment handle that settled this row (Razorpay payment id or Stripe PaymentIntent id), used to match refund webhooks. */
   provider_payment_id: string | null;
 };
 

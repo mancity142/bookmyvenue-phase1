@@ -2,6 +2,7 @@ import { errorJson, json, sessionUser } from "@/lib/api";
 import { createDepositCheckout } from "@/lib/checkout";
 import { getDb } from "@/lib/db";
 import { ensureRazorpayOrder } from "@/lib/razorpay";
+import { ensureStripeSession, siteBaseUrl } from "@/lib/stripe";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +45,18 @@ export async function POST(request: Request) {
     const order = await ensureRazorpayOrder(db, { groupId: deposit.groupId });
     if (!order.ok) return errorJson(order.message, 502);
     deposit = { ...deposit, orderId: order.value.orderId, keyId: order.value.keyId };
+  }
+  if (deposit.provider === "stripe" && deposit.status === "open") {
+    const session = await ensureStripeSession(db, {
+      groupId: deposit.groupId,
+      baseUrl: siteBaseUrl(request.headers),
+    });
+    if (!session.ok) return errorJson(session.message, 502);
+    deposit = {
+      ...deposit,
+      sessionId: session.value.sessionId,
+      url: session.value.url,
+    };
   }
 
   return json({ deposit }, 200);
