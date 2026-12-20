@@ -21,6 +21,8 @@ import type { Result } from "./rules";
  *   route uses.
  * - `razorpay` also stays on the local page, which opens a Razorpay order for the
  *   summed deposit; Razorpay's signed webhook confirms the capture.
+ * - `stripe` stays on the local page too: the page links to a Stripe Checkout
+ *   Session created for the summed deposit; Stripe's signed webhook confirms it.
  * - Any other provider gets `PAYMENT_CHECKOUT_URL` (with `{reference}` and
  *   `{amount}` placeholders) and confirms the deposit by calling
  *   `POST /api/payments/webhook` with an HMAC-signed body.
@@ -46,6 +48,8 @@ export type CheckoutSession = {
   orderId: string | null;
   /** Razorpay public key id for the checkout script; never the key secret. */
   keyId: string | null;
+  /** Stripe Checkout Session id covering the summed deposit, once it has been created. */
+  sessionId: string | null;
 };
 
 export type CheckoutView = CheckoutSession & {
@@ -115,7 +119,7 @@ export function checkoutUrlFor(
   env: PaymentEnv = process.env,
 ): string | null {
   const provider = paymentProviderName(env);
-  if (provider === "demo" || provider === "razorpay") {
+  if (provider === "demo" || provider === "razorpay" || provider === "stripe") {
     return `${CHECKOUT_PATH}/${encodeURIComponent(reference)}`;
   }
 
@@ -189,6 +193,7 @@ export function createDepositCheckout(
       orderId: first.provider === "razorpay" ? (first.provider_order_id ?? null) : null,
       keyId:
         first.provider === "razorpay" ? (env.RAZORPAY_KEY_ID?.trim() || null) : null,
+      sessionId: first.provider === "stripe" ? (first.provider_order_id ?? null) : null,
     },
   };
 }
@@ -224,6 +229,7 @@ export function getCheckoutView(
     orderId: payment.provider === "razorpay" ? (payment.provider_order_id ?? null) : null,
     keyId:
       payment.provider === "razorpay" ? (env.RAZORPAY_KEY_ID?.trim() || null) : null,
+    sessionId: payment.provider === "stripe" ? (payment.provider_order_id ?? null) : null,
     renterId: first.renter_id,
     renterName: first.renter_name,
     date: first.date,
