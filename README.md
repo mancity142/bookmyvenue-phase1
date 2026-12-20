@@ -173,7 +173,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 172 tests in 43 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 175 tests in 43 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 

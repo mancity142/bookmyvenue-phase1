@@ -300,7 +300,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 172 tests over 43 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 175 tests over 43 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, uploads (local HTTP stub),
