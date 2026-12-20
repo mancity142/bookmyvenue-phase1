@@ -82,8 +82,8 @@ A request for `morning + evening` on one date:
    and from `npm run expire-holds` for a scheduler.
 7. **Notify.** The same transaction that writes the holds inserts one `notifications` row for
    the venue's owner, keyed by the booking group. The owner studio reads it immediately with an
-   unread count; `npm run notify` delivers it over `NOTIFY_WEBHOOK_URL` (or to stdout) and marks
-   it `sent`. See section 3a.
+   unread count; `npm run notify` delivers it over `NOTIFY_WEBHOOK_URL`, Resend email, or to
+   stdout, and marks it `sent`. See section 3a.
 8. **Cancel.** Cancelling any row cancels the whole live group and refunds each collected deposit.
 
 Rows are grouped by `bookings.group_id`; each row is one slot, priced per slot. That keeps the
@@ -103,8 +103,9 @@ exist, or neither does. Delivery is separate and idempotent by state, not by tim
   status = 'pending'` when it is marked `sent`, so two overlapping runs cannot deliver it twice.
 - A transport error records `last_error`, increments `attempts` and leaves the row `pending` for
   the next run; after five attempts it is parked as `failed`.
-- `outboxTransport` picks the channel from `NOTIFY_WEBHOOK_URL` (JSON POST) and otherwise prints
-  to stdout, so the app needs no email credentials to run.
+- `outboxTransport` picks the channel in this order: `NOTIFY_WEBHOOK_URL` (JSON POST),
+  `RESEND_API_KEY` + `NOTIFY_EMAIL_FROM` (Resend HTTP API, plain-text email), and otherwise
+  prints to stdout, so the app needs no email credentials to run.
 - `backfillRequestNotifications` queues one row per pending group that has none, so an existing
   install and the demo seed fill the owner inbox without replaying a booking.
 
@@ -293,6 +294,7 @@ cities and coordinates are real places.
 | `GEOCODING_ENABLED` | no | `false` skips Nominatim when creating a listing |
 | `BOOKING_HOLD_HOURS` | no | How long a pending request holds its slots, in hours; defaults to `48` |
 | `NOTIFY_WEBHOOK_URL` | no | HTTP endpoint that receives one JSON notification per delivery; unset prints instead |
+| `RESEND_API_KEY`, `NOTIFY_EMAIL_FROM` | for email | Resend email delivery for the outbox; used only when `NOTIFY_WEBHOOK_URL` is unset |
 
 See `.env.example`.
 
@@ -300,7 +302,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 175 tests over 43 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 178 tests over 43 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, uploads (local HTTP stub),
