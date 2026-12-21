@@ -1,7 +1,7 @@
 # Architecture
 
 BookMyVenue is a single Next.js application: React server components render the pages, server
-actions and JSON route handlers perform every mutation, and SQLite stores the data. Redis sits in
+actions and JSON route handlers perform every mutation, and Postgres stores the data (embedded PGlite locally). Redis sits in
 front of the booking write path for slot locks and a short availability cache, but the app runs
 without it.
 
@@ -17,13 +17,13 @@ integrations versus demo data.
 | UI | Next.js 15 App Router, React 19 server components | Server-rendered pages, no client state to sync for a booking flow |
 | Mutations | Next.js server actions (`src/app/actions.ts`) + JSON APIs (`src/app/api/**`) | One rule layer shared by both entry points |
 | Rules | `src/lib/rules.ts` | Pure-ish functions over a `Database` handle, directly unit tested |
-| Database | SQLite via `better-sqlite3`, WAL mode | Zero-setup, file-backed; partial unique index enforces slot exclusivity |
+| Database | Postgres via `pg` (`DATABASE_URL`); embedded PGlite (`@electric-sql/pglite`) locally | Managed Postgres on Neon/Vercel; schema created on start; partial unique index enforces slot exclusivity |
 | Coordination | Redis via `ioredis` (`src/lib/slots.ts`) | Distributed slot locks and a 15-second availability cache; in-memory fallback |
 | Payments | `src/lib/payments.ts`, `src/lib/checkout.ts`, `src/lib/payouts.ts` | 25% deposit opened on confirmation, paid at `/checkout/<reference>`, captured by the demo provider or a PSP webhook; owner payout ledger |
 | Object storage | S3-compatible `PUT` signed with `aws4fetch` | Cover photos, no local writes |
 | Auth | scrypt password hashes, HMAC-signed httpOnly cookie | No third-party identity provider needed |
 | Geo | Stored coordinates, haversine, OpenStreetMap embed + Nominatim geocoding | Keyless maps with a real location model |
-| Tests | Node test runner + `tsx`, in-memory SQLite fixture | No test framework dependency; CI runs tests and a production build |
+| Tests | Node test runner + `tsx`, in-memory Postgres (PGlite) fixture | No test framework dependency; CI runs tests and a production build |
 
 ---
 
@@ -48,7 +48,7 @@ src/app/actions.ts                    src/app/api/**/route.ts
       │           │                  │
       └───────────┴────────┬─────────┘
                            ▼
-                 src/lib/db.ts (SQLite schema + seed)
+                 src/lib/db.ts (Postgres schema + seed)
 ```
 
 `src/lib/rules.ts` never redirects or formats HTML, and route handlers never re-implement a rule.
@@ -68,7 +68,7 @@ A request for `morning + evening` on one date:
    `SET key token PX 10000 NX` per slot. If any slot is held, every lock already taken is released
    and the request fails with a retry message. This serialises competing requests across processes.
 3. **Write one transaction.** All rows are inserted with `INSERT … ON CONFLICT DO NOTHING` inside
-   one SQLite transaction. A `changes === 0` on any row throws, the transaction rolls back, and no
+   one Postgres transaction. A `changes === 0` on any row throws, the transaction rolls back, and no
    slot is held. The partial unique index `bookings_live_slot` is the final authority even if a lock
    is lost or Redis is down.
 4. **Release and invalidate.** Locks are released in a `finally` block (compare-and-delete, so a
@@ -330,12 +330,14 @@ Indexes that carry weight:
 - `payment_events (reference, id)` — the delivery audit trail for one payment.
 - `idempotency_keys (key, user_id)` — booking API replays.
 
-Migrations run on boot. `ensureColumn` adds `payment_status`, `group_id`, the venue coordinates,
-`payouts.paid_by` and `users.whatsapp_phone` to databases created before each feature and backfills legacy rows. Hold expiry needed a new value
-in the `bookings.status` CHECK constraint, which SQLite cannot alter in place, so `applySchema`
-rebuilds that table inside one transaction (`migrateBookingSchema`): same ids, same rows, same
-references from `payments`, then it recreates the indexes and backfills `expires_at` from
-`created_at`. The rebuild uses the same DDL as a fresh database, so the two cannot drift apart.
+Migrations run on boot. `openDb` calls `applySchema` before the app serves any request; every
+statement is `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`, so it is safe to run on
+every cold start and creates a fresh database in one step. Boot then backfills rows that predate a
+feature: `backfillHoldExpiry` gives legacy pending requests their `expires_at` deadline from
+`created_at`, `backfillCoordinates` fills missing venue coordinates, and
+`backfillRequestNotifications` queues an owner inbox row for pending requests that have none. A
+Postgres database is not migrated in place from the old SQLite file; a new deployment starts on
+the Postgres schema.
 
 ---
 
@@ -367,7 +369,8 @@ cities and coordinates are real places.
 
 | Variable | Required | Effect |
 | --- | --- | --- |
-| `DATABASE_PATH` | no | SQLite file, defaults to `data/bookmyvenue.db` |
+| `DATABASE_URL` | production | Postgres connection string (Neon, RDS, local); schema and indexes are created on start |
+| `PGLITE_PATH` | no | Directory for embedded PGlite when `DATABASE_URL` is unset, defaults to `data/pgdata` |
 | `SESSION_SECRET` | production | HMAC key for session cookies |
 | `REDIS_URL` | no | Enables Redis locks/cache; otherwise in-process |
 | `REDIS_PREFIX` | no | Key namespace, defaults to `bmv` |
@@ -393,13 +396,13 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 239 tests over 55 suites with the Node test runner against an in-memory SQLite
-fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
+`npm test` runs 237 tests over 55 suites with the Node test runner against an in-memory Postgres
+fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
 (stubbed HTTP, signature checks), uploads (local HTTP stub),
 moderation visibility, hold expiry (deadlines, whole-group release, deposits refunded once, and
-the table rebuild against a pre-expiry database), and notifications (one row per request, owner
+schema re-apply idempotency and the live-slot unique index), and notifications (one row per request, owner
 only, per-user read state, once-only delivery, retries and the attempt limit, boot backfill,
 Resend and WhatsApp transports with a stubbed HTTP call, WhatsApp number validation), and venue
 administration (listing edits, ownership checks, calendar blocks rejecting requests and freeing
@@ -419,8 +422,10 @@ a real PSP and a real S3 bucket.
 
 ## 11. Scaling notes
 
-The design keeps three independent guarantees: Redis serialises concurrent requests, SQLite's
-partial unique index makes a double booking impossible in the database, and idempotency keys make
-retries safe. Moving to Postgres replaces the database layer only; the same unique index exists
-there (`CREATE UNIQUE INDEX … WHERE status IN ('pending','confirmed')`). Running multiple app
-replicas on SQLite is not supported — use Postgres and Redis together in that case.
+The design keeps three independent guarantees: Redis serialises concurrent requests, Postgres's
+partial unique index `bookings_live_slot` (`CREATE UNIQUE INDEX … WHERE status IN
+('pending','confirmed')`) makes a double booking impossible in the database, and idempotency keys
+make retries safe. Because the database is Postgres, multiple app replicas (for example Vercel
+serverless functions) share one consistent store; set `REDIS_URL` as well so slot locks and the
+availability cache are shared across them. Without Redis the in-process lock still covers a single
+process, and the unique index keeps correctness.
