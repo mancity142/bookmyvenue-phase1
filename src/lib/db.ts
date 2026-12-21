@@ -128,10 +128,25 @@ export function applySchema(db: Database.Database) {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       paid_at TEXT,
       -- Set when an administrator marks a manual transfer complete.
-      paid_by INTEGER REFERENCES users(id)
+      paid_by INTEGER REFERENCES users(id),
+      -- Reason the last provider transfer failed; the row stays pending.
+      last_error TEXT
     );
 
     CREATE INDEX IF NOT EXISTS payouts_owner ON payouts (owner_id, status);
+
+    -- Where the platform sends an owner's payout: one saved bank or UPI account per owner.
+    -- account_number and ifsc are set for bank accounts, upi_id for UPI.
+    CREATE TABLE IF NOT EXISTS payout_accounts (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      method TEXT NOT NULL CHECK (method IN ('bank', 'upi')),
+      holder_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      account_number TEXT,
+      ifsc TEXT,
+      upi_id TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
 
     -- Operator-controlled platform settings, such as the flat commission percentage.
     -- Kept as key/value text so a new setting needs no migration.
@@ -245,6 +260,7 @@ export function applySchema(db: Database.Database) {
 
   // Payouts settled by hand record which administrator sent the money.
   ensureColumn(db, "payouts", "paid_by", "INTEGER REFERENCES users(id)");
+  ensureColumn(db, "payouts", "last_error", "TEXT");
 
   // Owners can save a WhatsApp number for outbox alerts.
   ensureColumn(db, "users", "whatsapp_phone", "TEXT");

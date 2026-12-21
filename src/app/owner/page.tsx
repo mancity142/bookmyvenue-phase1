@@ -1,11 +1,16 @@
 import Link from "next/link";
-import { markNotificationsReadAction, respondToBookingAction, saveWhatsappPhoneAction } from "@/app/actions";
+import {
+  markNotificationsReadAction,
+  respondToBookingAction,
+  savePayoutAccountAction,
+  saveWhatsappPhoneAction,
+} from "@/app/actions";
 import StatusBadge from "@/components/StatusBadge";
 import { requireUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { formatDate, formatPrice, formatShortDate, slotLabel } from "@/lib/format";
 import { getWhatsappPhone, listNotifications, unreadNotificationCount } from "@/lib/notifications";
-import { listPayouts, payoutSummary, type Payout } from "@/lib/payouts";
+import { getPayoutAccount, listPayouts, payoutSummary, type Payout } from "@/lib/payouts";
 import {
   getOwnerBookings,
   getOwnerVenues,
@@ -70,6 +75,7 @@ export default async function OwnerPage({ searchParams }: Props) {
   const whatsappPhone = getWhatsappPhone(getDb(), user.id);
   const payouts = listPayouts(getDb(), user.id);
   const payoutTotals = payoutSummary(getDb(), user.id);
+  const payoutAccount = getPayoutAccount(getDb(), user.id);
   const payoutsByBooking = new Map(payouts.map((payout) => [payout.booking_id, payout]));
 
   return (
@@ -100,6 +106,11 @@ export default async function OwnerPage({ searchParams }: Props) {
       {one(query.whatsapp) && (
         <div className="alert alert--success" style={{ marginTop: "1.5rem" }}>
           WhatsApp number saved.
+        </div>
+      )}
+      {one(query.payoutDetails) && (
+        <div className="alert alert--success" style={{ marginTop: "1.5rem" }}>
+          Payout details saved.
         </div>
       )}
       {one(query.error) && (
@@ -204,6 +215,88 @@ export default async function OwnerPage({ searchParams }: Props) {
             )}
           </div>
         )}
+      </section>
+
+      <section style={{ marginBottom: "2.5rem" }}>
+        <div className="panel__head">
+          <h2 style={{ margin: 0 }}>Payout details</h2>
+          <span className="small muted">
+            {payoutAccount
+              ? payoutAccount.method === "bank"
+                ? `Bank account ending ${payoutAccount.account_number?.slice(-4) ?? ""}`
+                : `UPI · ${payoutAccount.upi_id ?? ""}`
+              : "Not saved yet"}
+          </span>
+        </div>
+        <p className="small muted" style={{ marginTop: "-0.3rem" }}>
+          Where the platform sends your payout. Bank and UPI details are validated on the server;
+          a payout with no saved details stays pending.
+        </p>
+        <form action={savePayoutAccountAction} className="panel">
+          <div className="form-grid">
+            <div className="form-grid form-grid--two">
+              <label className="field">
+                <span>Payout method</span>
+                <select name="method" defaultValue={payoutAccount?.method ?? "bank"}>
+                  <option value="bank">Bank account</option>
+                  <option value="upi">UPI ID</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>Account holder name</span>
+                <input
+                  name="holderName"
+                  required
+                  minLength={2}
+                  defaultValue={payoutAccount?.holder_name ?? ""}
+                />
+              </label>
+            </div>
+            <div className="form-grid form-grid--two">
+              <label className="field">
+                <span>Phone with country code</span>
+                <input
+                  name="phone"
+                  required
+                  placeholder="+91 98765 43210"
+                  defaultValue={payoutAccount?.phone ? `+${payoutAccount.phone}` : ""}
+                />
+              </label>
+              <label className="field">
+                <span>UPI ID (for UPI payouts)</span>
+                <input
+                  name="upiId"
+                  placeholder="name@bank"
+                  defaultValue={payoutAccount?.upi_id ?? ""}
+                />
+              </label>
+            </div>
+            <div className="form-grid form-grid--two">
+              <label className="field">
+                <span>Bank account number (for bank payouts)</span>
+                <input
+                  name="accountNumber"
+                  inputMode="numeric"
+                  placeholder="50100234567890"
+                  defaultValue={payoutAccount?.account_number ?? ""}
+                />
+              </label>
+              <label className="field">
+                <span>IFSC code (for bank payouts)</span>
+                <input
+                  name="ifsc"
+                  placeholder="HDFC0001234"
+                  defaultValue={payoutAccount?.ifsc ?? ""}
+                />
+              </label>
+            </div>
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button type="submit" className="button button--accent button--small">
+                Save payout details
+              </button>
+            </div>
+          </div>
+        </form>
       </section>
 
       <section style={{ marginBottom: "2.5rem" }}>

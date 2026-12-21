@@ -22,7 +22,7 @@ import {
 } from "@/lib/rules";
 import { cityCentre, geocodeVenueAddress } from "@/lib/geo";
 import { markAllNotificationsRead, setWhatsappPhone } from "@/lib/notifications";
-import { settlePayout } from "@/lib/payouts";
+import { savePayoutAccount, settlePayout } from "@/lib/payouts";
 import { parseCommissionPercent, setCommissionBps } from "@/lib/settings";
 import { availabilityKey, slotLocker } from "@/lib/slots";
 import { uploadVenuePhoto } from "@/lib/storage";
@@ -403,6 +403,25 @@ export async function setCommissionAction(form: FormData) {
 
   revalidatePath("/admin");
   redirect("/admin?commission=1");
+}
+
+/** Saves the owner's bank or UPI payout details; only the signed-in owner can set their own. */
+export async function savePayoutAccountAction(form: FormData) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== "owner") redirect("/login?next=/owner");
+
+  const saved = savePayoutAccount(getDb(), user.id, {
+    method: text(form, "method"),
+    holderName: text(form, "holderName"),
+    phone: text(form, "phone"),
+    accountNumber: text(form, "accountNumber"),
+    ifsc: text(form, "ifsc"),
+    upiId: text(form, "upiId"),
+  });
+  if (!saved.ok) fail("/owner", saved.message);
+
+  revalidatePath("/owner");
+  redirect("/owner?payoutDetails=1");
 }
 
 /** Records that an operator has sent an owner's payout by bank or UPI. */

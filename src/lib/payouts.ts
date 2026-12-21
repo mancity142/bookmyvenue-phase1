@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import {
+  createRazorpayxPayout,
+  razorpayxCredentials,
+  RAZORPAYX_PROVIDER,
+} from "./razorpayx";
 
 /**
  * Owner payouts.
@@ -29,6 +34,8 @@ export type Payout = {
   paid_at: string | null;
   /** Administrator who marked a manual bank/UPI transfer complete. */
   paid_by: number | null;
+  /** Reason the last provider transfer attempt failed; the row stays pending. */
+  last_error: string | null;
 };
 
 /** Queues the venue's share exactly once per booking. */
@@ -135,6 +142,235 @@ export function settlePayout(
   }
 
   return { ok: true, value: { reference, duplicate: false } };
+}
+
+/* ------------------------------------------------------- payout accounts */
+
+export type PayoutAccount = {
+  user_id: number;
+  method: "bank" | "upi";
+  holder_name: string;
+  /** Digits only, with country code, e.g. `919876543210`. */
+  phone: string;
+  account_number: string | null;
+  ifsc: string | null;
+  upi_id: string | null;
+  updated_at: string;
+};
+
+export type PayoutAccountInput = {
+  method: string;
+  holderName: string;
+  phone: string;
+  accountNumber: string;
+  ifsc: string;
+  upiId: string;
+};
+
+export type ValidPayoutAccount = Omit<PayoutAccount, "user_id" | "updated_at">;
+
+export type PayoutResult<T> = { ok: true; value: T } | { ok: false; message: string };
+
+const IFSC_PATTERN = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+const UPI_PATTERN = /^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}$/;
+
+/** Server-side check for the owner's bank or UPI payout details. */
+export function validatePayoutAccount(input: PayoutAccountInput): PayoutResult<ValidPayoutAccount> {
+  const method = input.method.trim().toLowerCase();
+  if (method !== "bank" && method !== "upi") {
+    return { ok: false, message: "Choose bank account or UPI." };
+  }
+
+  const holderName = input.holderName.trim();
+  if (holderName.length < 2) {
+    return { ok: false, message: "Enter the account holder's name." };
+  }
+
+  const phone = input.phone.trim().replace(/[\s().-]/g, "").replace(/^\+/, "");
+  if (!/^\d{10,15}$/.test(phone)) {
+    return { ok: false, message: "Enter a phone number with country code, e.g. +91 98765 43210." };
+  }
+
+  if (method === "bank") {
+    const accountNumber = input.accountNumber.trim().replace(/[\s-]/g, "");
+    if (!/^\d{9,18}$/.test(accountNumber)) {
+      return { ok: false, message: "Enter a bank account number of 9 to 18 digits." };
+    }
+    const ifsc = input.ifsc.trim().toUpperCase();
+    if (!IFSC_PATTERN.test(ifsc)) {
+      return { ok: false, message: "Enter a valid IFSC code, e.g. HDFC0001234." };
+    }
+    return {
+      ok: true,
+      value: {
+        method: "bank",
+        holder_name: holderName,
+        phone,
+        account_number: accountNumber,
+        ifsc,
+        upi_id: null,
+      },
+    };
+  }
+
+  const upiId = input.upiId.trim();
+  if (!UPI_PATTERN.test(upiId)) {
+    return { ok: false, message: "Enter a valid UPI ID, e.g. name@bank." };
+  }
+  return {
+    ok: true,
+    value: {
+      method: "upi",
+      holder_name: holderName,
+      phone,
+      account_number: null,
+      ifsc: null,
+      upi_id: upiId,
+    },
+  };
+}
+
+export function getPayoutAccount(db: Database.Database, ownerId: number): PayoutAccount | null {
+  const row = db
+    .prepare("SELECT * FROM payout_accounts WHERE user_id = ?")
+    .get(ownerId) as PayoutAccount | undefined;
+  return row ?? null;
+}
+
+/** Saves one payout account per owner; an invalid value leaves the saved one alone. */
+export function savePayoutAccount(
+  db: Database.Database,
+  ownerId: number,
+  input: PayoutAccountInput,
+): PayoutResult<PayoutAccount> {
+  const parsed = validatePayoutAccount(input);
+  if (!parsed.ok) return parsed;
+  const details = parsed.value;
+
+  db.prepare(
+    `INSERT INTO payout_accounts (user_id, method, holder_name, phone, account_number, ifsc, upi_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT (user_id) DO UPDATE SET method = excluded.method,
+       holder_name = excluded.holder_name, phone = excluded.phone,
+       account_number = excluded.account_number, ifsc = excluded.ifsc,
+       upi_id = excluded.upi_id, updated_at = datetime('now')`,
+  ).run(
+    ownerId,
+    details.method,
+    details.holder_name,
+    details.phone,
+    details.account_number,
+    details.ifsc,
+    details.upi_id,
+  );
+
+  return { ok: true, value: getPayoutAccount(db, ownerId) as PayoutAccount };
+}
+
+/* ----------------------------------------------------- provider transfers */
+
+export type PayoutEnv = Record<string, string | undefined>;
+
+/** The payout provider for this environment: `demo` (default) or `razorpayx`. */
+export function payoutProviderName(env: PayoutEnv = process.env): string {
+  return env.PAYOUT_PROVIDER?.trim() || "demo";
+}
+
+export type PayoutTransferSummary = { due: number; sent: number; failed: number; skipped: number };
+
+type DuePayout = { id: number; owner_id: number; amount: number };
+
+function duePayoutRows(db: Database.Database, today: string): DuePayout[] {
+  return db
+    .prepare(
+      `SELECT p.id, p.owner_id, p.amount FROM payouts p
+       JOIN bookings b ON b.id = p.booking_id
+       WHERE p.status = 'pending' AND b.status = 'confirmed' AND b.date < ?
+       ORDER BY p.id ASC`,
+    )
+    .all(today) as DuePayout[];
+}
+
+/**
+ * Sends every due payout once. With the demo provider rows settle locally; with
+ * `razorpayx` each payout is created through RazorpayX's Payouts API and the
+ * transfer id becomes `payouts.reference`. A failed attempt keeps the row pending
+ * and records `last_error`, so the next run can retry. A paid row is never picked
+ * again, so a retry cannot pay twice.
+ */
+export async function transferDuePayouts(
+  db: Database.Database,
+  options: { today?: string; env?: PayoutEnv; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<PayoutTransferSummary> {
+  const today = options.today ?? new Date().toISOString().slice(0, 10);
+  const env = options.env ?? process.env;
+  const provider = payoutProviderName(env);
+  const due = duePayoutRows(db, today);
+
+  if (provider === "demo") {
+    const sweep = settleDuePayouts(db, { today, provider: "demo" });
+    return { due: sweep.due, sent: sweep.settled, failed: 0, skipped: 0 };
+  }
+  if (provider !== RAZORPAYX_PROVIDER) {
+    return { due: due.length, sent: 0, failed: 0, skipped: due.length };
+  }
+
+  const credentials = razorpayxCredentials(env);
+  if (!credentials.keyId || !credentials.keySecret || !credentials.accountNumber) {
+    throw new Error(
+      "Set RAZORPAYX_KEY_ID, RAZORPAYX_KEY_SECRET and RAZORPAYX_ACCOUNT_NUMBER to send payouts.",
+    );
+  }
+
+  const recordError = db.prepare(
+    "UPDATE payouts SET last_error = ? WHERE id = ? AND status = 'pending'",
+  );
+  const markPaid = db.prepare(
+    `UPDATE payouts SET status = 'paid', reference = ?, paid_at = datetime('now'), last_error = NULL
+     WHERE id = ? AND status = 'pending'`,
+  );
+
+  let sent = 0;
+  let failed = 0;
+  let skipped = 0;
+  for (const payout of due) {
+    const account = getPayoutAccount(db, payout.owner_id);
+    if (!account) {
+      recordError.run("The owner has not saved payout details.", payout.id);
+      failed += 1;
+      continue;
+    }
+
+    const owner = db
+      .prepare("SELECT name, email FROM users WHERE id = ?")
+      .get(payout.owner_id) as { name: string; email: string } | undefined;
+    if (!owner) {
+      recordError.run("The owner account was not found.", payout.id);
+      failed += 1;
+      continue;
+    }
+
+    const result = await createRazorpayxPayout({
+      payoutId: payout.id,
+      amount: payout.amount,
+      account,
+      owner,
+      credentials,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs,
+    });
+
+    if (!result.ok) {
+      recordError.run(result.message.slice(0, 300), payout.id);
+      failed += 1;
+      continue;
+    }
+
+    if (markPaid.run(result.value.id, payout.id).changes > 0) sent += 1;
+    else skipped += 1;
+  }
+
+  return { due: due.length, sent, failed, skipped };
 }
 
 export type PayoutSweep = { due: number; settled: number };

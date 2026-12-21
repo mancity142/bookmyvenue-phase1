@@ -6,7 +6,7 @@
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
     "start": "next start --hostname 127.0.0.1",
-    "test": "node --import tsx --test tests/accounts.test.ts tests/admin.test.ts tests/bookings.test.ts tests/expiry.test.ts tests/gateway.test.ts tests/geo.test.ts tests/idempotency.test.ts tests/moderation.test.ts tests/notifications.test.ts tests/payments.test.ts tests/razorpay.test.ts tests/seed.test.ts tests/slots.test.ts tests/storage.test.ts tests/stripe.test.ts tests/venue-admin.test.ts tests/recurring.test.ts",
+    "test": "node --import tsx --test tests/accounts.test.ts tests/admin.test.ts tests/bookings.test.ts tests/expiry.test.ts tests/gateway.test.ts tests/geo.test.ts tests/idempotency.test.ts tests/moderation.test.ts tests/notifications.test.ts tests/payments.test.ts tests/razorpay.test.ts tests/seed.test.ts tests/slots.test.ts tests/storage.test.ts tests/stripe.test.ts tests/venue-admin.test.ts tests/recurring.test.ts tests/payout-transfers.test.ts",
     "typecheck": "tsc --noEmit",
     "create-admin": "node --import tsx scripts/create-admin.ts",
     "expire-holds": "node --import tsx scripts/expire-holds.ts",
