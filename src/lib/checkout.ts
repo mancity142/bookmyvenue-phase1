@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import {
   authoriseDeposit,
   getPaymentByReference,
@@ -91,13 +91,13 @@ const GROUP_SELECT = `
   JOIN users u ON u.id = b.renter_id
 `;
 
-function groupRows(db: Database.Database, groupId: string): GroupRow[] {
+async function groupRows(db: Db, groupId: string): Promise<GroupRow[]> {
   return db
     .prepare(`${GROUP_SELECT} WHERE b.group_id = ? ORDER BY b.id`)
-    .all(groupId) as GroupRow[];
+    .all<GroupRow>(groupId);
 }
 
-function groupPayments(db: Database.Database, groupId: string): Payment[] {
+async function groupPayments(db: Db, groupId: string): Promise<Payment[]> {
   return db
     .prepare(
       `SELECT p.* FROM payments p
@@ -105,7 +105,7 @@ function groupPayments(db: Database.Database, groupId: string): Payment[] {
        WHERE b.group_id = ?
        ORDER BY p.id`,
     )
-    .all(groupId) as Payment[];
+    .all<Payment>(groupId);
 }
 
 /**
@@ -148,12 +148,12 @@ function aggregateStatus(payments: Payment[]): CheckoutStatus {
  * repeatedly: the existing payment rows are reused, so the reference the guest
  * already has keeps working.
  */
-export function createDepositCheckout(
-  db: Database.Database,
+export async function createDepositCheckout(
+  db: Db,
   input: { groupId: string; renterId: number; env?: PaymentEnv },
-): Result<CheckoutSession> {
+): Promise<Result<CheckoutSession>> {
   const env = input.env ?? process.env;
-  const rows = groupRows(db, input.groupId);
+  const rows = await groupRows(db, input.groupId);
 
   if (rows.length === 0 || rows.some((row) => row.renter_id !== input.renterId)) {
     return { ok: false, message: "That booking was not found." };
@@ -164,10 +164,10 @@ export function createDepositCheckout(
 
   const provider = paymentProviderName(env);
   for (const row of rows) {
-    authoriseDeposit(db, row.id, row.total, { provider });
+    await authoriseDeposit(db, row.id, row.total, { provider });
   }
 
-  const payments = groupPayments(db, input.groupId);
+  const payments = await groupPayments(db, input.groupId);
   const amount = payments.reduce((sum, payment) => sum + payment.amount, 0);
   const first = payments[0];
   if (!first || amount <= 0) {
@@ -198,24 +198,24 @@ export function createDepositCheckout(
   };
 }
 
-export function getCheckoutView(
-  db: Database.Database,
+export async function getCheckoutView(
+  db: Db,
   reference: string,
   env: PaymentEnv = process.env,
-): CheckoutView | null {
-  const payment = getPaymentByReference(db, reference);
+): Promise<CheckoutView | null> {
+  const payment = await getPaymentByReference(db, reference);
   if (!payment) return null;
 
-  const booking = db
+  const booking = await db
     .prepare("SELECT group_id FROM bookings WHERE id = ?")
-    .get(payment.booking_id) as { group_id: string } | undefined;
+    .get<{ group_id: string }>(payment.booking_id);
   if (!booking) return null;
 
-  const rows = groupRows(db, booking.group_id);
+  const rows = await groupRows(db, booking.group_id);
   const first = rows[0];
   if (!first) return null;
 
-  const payments = groupPayments(db, booking.group_id);
+  const payments = await groupPayments(db, booking.group_id);
   const amount = payments.reduce((sum, row) => sum + row.amount, 0);
 
   return {
@@ -252,20 +252,20 @@ export function getCheckoutView(
  * `handleWebhookEvent`, so the local payment follows exactly the same path as a
  * signed provider delivery (idempotent, audited, queues the owner payout).
  */
-export function payDeposit(
-  db: Database.Database,
+export async function payDeposit(
+  db: Db,
   reference: string,
   renterId: number,
-): Result<{ paid: number; duplicate: boolean; amount: number }> {
-  const payment = getPaymentByReference(db, reference);
+): Promise<Result<{ paid: number; duplicate: boolean; amount: number }>> {
+  const payment = await getPaymentByReference(db, reference);
   if (!payment) return { ok: false, message: "That payment was not found." };
 
-  const booking = db
+  const booking = await db
     .prepare("SELECT group_id FROM bookings WHERE id = ?")
-    .get(payment.booking_id) as { group_id: string } | undefined;
+    .get<{ group_id: string }>(payment.booking_id);
   if (!booking) return { ok: false, message: "That payment was not found." };
 
-  const rows = groupRows(db, booking.group_id);
+  const rows = await groupRows(db, booking.group_id);
   if (rows.length === 0 || rows[0].renter_id !== renterId) {
     return { ok: false, message: "That payment was not found." };
   }
@@ -279,7 +279,7 @@ export function payDeposit(
     };
   }
 
-  const payments = groupPayments(db, booking.group_id);
+  const payments = await groupPayments(db, booking.group_id);
   if (payments.every((row) => row.status === "refunded")) {
     return { ok: false, message: "That deposit has already been refunded." };
   }
@@ -288,7 +288,7 @@ export function payDeposit(
   let duplicate = true;
   for (const row of payments) {
     if (row.status !== "authorised") continue;
-    const result = handleWebhookEvent(db, {
+    const result = await handleWebhookEvent(db, {
       type: "payment.succeeded",
       reference: row.reference,
     });

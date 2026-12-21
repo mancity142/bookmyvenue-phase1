@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import { randomUUID } from "node:crypto";
 import { AMENITIES, SLOTS, VENUE_TYPES } from "./db";
 import { expireStaleHolds, holdExpiresAt, holdWindowHours } from "./expiry";
@@ -49,9 +49,9 @@ export function validateRegistration(draft: RegistrationDraft): Result<Registrat
   return { ok: true, value: draft };
 }
 
-export function emailTaken(db: Database.Database, email: string): boolean {
+export async function emailTaken(db: Db, email: string): Promise<boolean> {
   return Boolean(
-    db.prepare("SELECT 1 FROM users WHERE email = ?").get(email.trim().toLowerCase()),
+    await db.prepare("SELECT 1 FROM users WHERE lower(email) = lower(?)").get(email.trim()),
   );
 }
 
@@ -125,10 +125,10 @@ export function isVenueOpenOn(openWeekdays: string | number[], date: string): bo
 }
 
 /** True when the venue's saved open days leave this date's weekday closed. */
-export function isVenueClosedOn(db: Database.Database, venueId: number, date: string): boolean {
-  const row = db.prepare("SELECT open_weekdays FROM venues WHERE id = ?").get(venueId) as
-    | { open_weekdays: string }
-    | undefined;
+export async function isVenueClosedOn(db: Db, venueId: number, date: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT open_weekdays FROM venues WHERE id = ?")
+    .get<{ open_weekdays: string }>(venueId);
   return Boolean(row && !isVenueOpenOn(row.open_weekdays, date));
 }
 
@@ -150,18 +150,18 @@ export function validateBookingRequest(
   return { ok: true, value: draft };
 }
 
-export function findSlotClash(
-  db: Database.Database,
+export async function findSlotClash(
+  db: Db,
   venueId: number,
   date: string,
   slot: string,
-): number | null {
-  const row = db
+): Promise<number | null> {
+  const row = await db
     .prepare(
       `SELECT id FROM bookings
        WHERE venue_id = ? AND date = ? AND slot = ? AND status IN ('pending', 'confirmed')`,
     )
-    .get(venueId, date, slot) as { id: number } | undefined;
+    .get<{ id: number }>(venueId, date, slot);
   return row ? row.id : null;
 }
 
@@ -180,30 +180,31 @@ export type NewBooking = {
  * (`bookings_live_slot`) is the real guarantee, and `ON CONFLICT DO NOTHING`
  * keeps the insert atomic when two requests land at the same moment.
  */
-export function createBookingRequest(
-  db: Database.Database,
+export async function createBookingRequest(
+  db: Db,
   booking: NewBooking,
-): Result<number> {
+): Promise<Result<number>> {
   // A stale hold must not block the slot this request is asking for.
-  expireStaleHolds(db);
+  await expireStaleHolds(db);
 
-  if (isVenueClosedOn(db, booking.venueId, booking.date)) {
+  if (await isVenueClosedOn(db, booking.venueId, booking.date)) {
     return invalid(CLOSED_DAY_MESSAGE);
   }
 
-  if (isDateBlocked(db, booking.venueId, booking.date)) {
+  if (await isDateBlocked(db, booking.venueId, booking.date)) {
     return invalid(BLOCKED_DATE_MESSAGE);
   }
 
-  if (findSlotClash(db, booking.venueId, booking.date, booking.slot)) {
+  if (await findSlotClash(db, booking.venueId, booking.date, booking.slot)) {
     return invalid("That slot was just taken. Please pick another one.");
   }
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-       ON CONFLICT DO NOTHING`,
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
     )
     .run(
       booking.venueId,
@@ -220,7 +221,7 @@ export function createBookingRequest(
   if (result.changes === 0) {
     return invalid("That slot was just taken. Please pick another one.");
   }
-  return { ok: true, value: Number(result.lastInsertRowid) };
+  return { ok: true, value: result.lastInsertRowid };
 }
 
 /* ---------------------------------------------------- multi-slot requests */
@@ -289,13 +290,13 @@ class SlotTakenError extends Error {}
 /**
  * Holds one or more slots for a guest in a single transaction.
  *
- * The optional Redis locker serialises competing requests before they reach SQLite;
+ * The optional Redis locker serialises competing requests before they reach Postgres;
  * the partial unique index on `bookings` remains the final guarantee, so a lost lock
  * still cannot double-book. Rows are all-or-nothing: if any slot was taken between
  * the pre-check and the insert, the transaction rolls back and nothing is held.
  */
 export async function createBookingGroup(
-  db: Database.Database,
+  db: Db,
   input: BookingGroupInput,
   options: { locker?: SlotLocker; ttlMs?: number } = {},
 ): Promise<Result<CreatedBookingGroup>> {
@@ -303,18 +304,18 @@ export async function createBookingGroup(
   if (!slots) return invalid("Choose at least one time slot.");
 
   // Free holds that ran out before deciding whether these slots are still taken.
-  expireStaleHolds(db);
+  await expireStaleHolds(db);
 
-  if (isVenueClosedOn(db, input.venueId, input.date)) {
+  if (await isVenueClosedOn(db, input.venueId, input.date)) {
     return invalid(CLOSED_DAY_MESSAGE);
   }
 
-  if (isDateBlocked(db, input.venueId, input.date)) {
+  if (await isDateBlocked(db, input.venueId, input.date)) {
     return invalid(BLOCKED_DATE_MESSAGE);
   }
 
   for (const slot of slots) {
-    if (findSlotClash(db, input.venueId, input.date, slot)) {
+    if (await findSlotClash(db, input.venueId, input.date, slot)) {
       return invalid("That slot was just taken. Please pick another one.");
     }
   }
@@ -331,15 +332,16 @@ export async function createBookingGroup(
   }
 
   // Who should hear about this request: the venue's owner.
-  const owner = db
+  const owner = await db
     .prepare(
       `SELECT v.owner_id, v.name AS venue_name, u.name AS renter_name
        FROM venues v JOIN users u ON u.id = ?
        WHERE v.id = ?`,
     )
-    .get(input.renterId, input.venueId) as
-    | { owner_id: number; venue_name: string; renter_name: string }
-    | undefined;
+    .get<{ owner_id: number; venue_name: string; renter_name: string }>(
+      input.renterId,
+      input.venueId,
+    );
 
   try {
     const groupId = randomUUID();
@@ -347,15 +349,16 @@ export async function createBookingGroup(
     const insert = db.prepare(
       `INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-       ON CONFLICT DO NOTHING`,
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
     );
 
     let bookingIds: number[] = [];
     try {
-      bookingIds = db.transaction(() => {
+      bookingIds = await db.transaction(async () => {
         const ids: number[] = [];
         for (const slot of slots) {
-          const result = insert.run(
+          const result = await insert.run(
             input.venueId,
             input.renterId,
             input.date,
@@ -367,12 +370,12 @@ export async function createBookingGroup(
             expiresAt,
           );
           if (result.changes === 0) throw new SlotTakenError();
-          ids.push(Number(result.lastInsertRowid));
+          ids.push(result.lastInsertRowid);
         }
         // Queue the owner's notification in the same transaction as the hold: either
         // the request and its outbox row both exist, or neither does.
         if (owner) {
-          notifyBookingRequest(db, {
+          await notifyBookingRequest(db, {
             ownerId: owner.owner_id,
             groupId,
             venueName: owner.venue_name,
@@ -384,7 +387,7 @@ export async function createBookingGroup(
           });
         }
         return ids;
-      })();
+      });
     } catch (error) {
       if (error instanceof SlotTakenError) {
         return invalid("That slot was just taken. Please pick another one.");
@@ -412,31 +415,31 @@ export async function createBookingGroup(
  * Cancels every live row in the booking group, so a multi-slot request is released
  * as one unit, and refunds each deposit that was taken.
  */
-export function cancelBooking(
-  db: Database.Database,
+export async function cancelBooking(
+  db: Db,
   bookingId: number,
   renterId: number,
-): Result<null> {
-  const booking = db
+): Promise<Result<null>> {
+  const booking = await db
     .prepare("SELECT id, group_id, renter_id FROM bookings WHERE id = ?")
-    .get(bookingId) as { id: number; group_id: string; renter_id: number } | undefined;
+    .get<{ id: number; group_id: string; renter_id: number }>(bookingId);
 
   if (!booking || booking.renter_id !== renterId) return invalid("That booking was not found.");
 
-  const group = db
+  const group = await db
     .prepare("SELECT id, status FROM bookings WHERE group_id = ? AND renter_id = ?")
-    .all(booking.group_id, renterId) as { id: number; status: string }[];
+    .all<{ id: number; status: string }>(booking.group_id, renterId);
   const live = group.filter((row) => row.status === "pending" || row.status === "confirmed");
   if (live.length === 0) {
     return invalid("Only pending or confirmed bookings can be cancelled.");
   }
 
-  db.transaction(() => {
+  await db.transaction(async () => {
     for (const row of live) {
-      db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(row.id);
-      refundPayment(db, row.id);
+      await db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(row.id);
+      await refundPayment(db, row.id);
     }
-  })();
+  });
   return { ok: true, value: null };
 }
 
@@ -444,39 +447,39 @@ export function cancelBooking(
  * Answers a whole multi-slot request: the owner accepts or declines the group, and
  * every slot in it is settled together.
  */
-export function respondToBooking(
-  db: Database.Database,
+export async function respondToBooking(
+  db: Db,
   bookingId: number,
   ownerId: number,
   decision: "accept" | "decline",
-): Result<"confirmed" | "declined"> {
+): Promise<Result<"confirmed" | "declined">> {
   const status = decision === "accept" ? "confirmed" : "declined";
 
   // An unanswered request that ran out of time is not answerable any more.
-  expireStaleHolds(db);
+  await expireStaleHolds(db);
 
-  const row = db
+  const row = await db
     .prepare(
       `SELECT b.id, b.group_id, b.total FROM bookings b
        JOIN venues v ON v.id = b.venue_id
        WHERE b.id = ? AND v.owner_id = ?`,
     )
-    .get(bookingId, ownerId) as { id: number; group_id: string; total: number } | undefined;
+    .get<{ id: number; group_id: string; total: number }>(bookingId, ownerId);
 
   if (!row) return invalid("That booking was not found.");
 
-  const pending = db
+  const pending = await db
     .prepare("SELECT id, total FROM bookings WHERE group_id = ? AND status = 'pending'")
-    .all(row.group_id) as { id: number; total: number }[];
+    .all<{ id: number; total: number }>(row.group_id);
   if (pending.length === 0) return invalid("Only pending requests can be answered.");
 
-  db.transaction(() => {
+  await db.transaction(async () => {
     for (const slot of pending) {
-      db.prepare("UPDATE bookings SET status = ? WHERE id = ?").run(status, slot.id);
+      await db.prepare("UPDATE bookings SET status = ? WHERE id = ?").run(status, slot.id);
       // Accepting a request opens each slot's deposit; the guest then pays it.
-      if (status === "confirmed") openDepositOnConfirmation(db, slot.id, slot.total);
+      if (status === "confirmed") await openDepositOnConfirmation(db, slot.id, slot.total);
     }
-  })();
+  });
 
   return { ok: true, value: status };
 }
@@ -487,51 +490,55 @@ export const BLOCKED_DATE_MESSAGE =
   "That date is blocked by the venue owner. Pick another date.";
 
 /** True when the owner keeps this whole date off the calendar. */
-export function isDateBlocked(db: Database.Database, venueId: number, date: string): boolean {
+export async function isDateBlocked(db: Db, venueId: number, date: string): Promise<boolean> {
   return Boolean(
-    db.prepare("SELECT 1 FROM venue_blocks WHERE venue_id = ? AND date = ?").get(venueId, date),
+    await db
+      .prepare("SELECT 1 FROM venue_blocks WHERE venue_id = ? AND date = ?")
+      .get(venueId, date),
   );
 }
 
-function ownsVenue(db: Database.Database, venueId: number, ownerId: number): boolean {
-  const row = db.prepare("SELECT owner_id FROM venues WHERE id = ?").get(venueId) as
-    | { owner_id: number }
-    | undefined;
+async function ownsVenue(db: Db, venueId: number, ownerId: number): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT owner_id FROM venues WHERE id = ?")
+    .get<{ owner_id: number }>(venueId);
   return Boolean(row && row.owner_id === ownerId);
 }
 
 /** Blocks one whole date for a venue. Blocking the same date again updates the reason. */
-export function blockVenueDate(
-  db: Database.Database,
+export async function blockVenueDate(
+  db: Db,
   venueId: number,
   ownerId: number,
   input: { date: string; reason?: string },
   now: Date = new Date(),
-): Result<{ date: string }> {
-  if (!ownsVenue(db, venueId, ownerId)) return invalid("That venue was not found.");
+): Promise<Result<{ date: string }>> {
+  if (!(await ownsVenue(db, venueId, ownerId))) return invalid("That venue was not found.");
   if (!isCalendarDate(input.date) || input.date < todayDate(now)) {
     return invalid("Choose today or a future date to block.");
   }
 
   const reason = (input.reason ?? "").trim().slice(0, 160);
-  db.prepare(
-    `INSERT INTO venue_blocks (venue_id, date, reason) VALUES (?, ?, ?)
-     ON CONFLICT (venue_id, date) DO UPDATE SET reason = excluded.reason`,
-  ).run(venueId, input.date, reason);
+  await db
+    .prepare(
+      `INSERT INTO venue_blocks (venue_id, date, reason) VALUES (?, ?, ?)
+       ON CONFLICT (venue_id, date) DO UPDATE SET reason = excluded.reason`,
+    )
+    .run(venueId, input.date, reason);
   return { ok: true, value: { date: input.date } };
 }
 
 /** Removes a block, so guests can book the date again. */
-export function unblockVenueDate(
-  db: Database.Database,
+export async function unblockVenueDate(
+  db: Db,
   venueId: number,
   ownerId: number,
   date: string,
-): Result<null> {
-  if (!ownsVenue(db, venueId, ownerId)) return invalid("That venue was not found.");
+): Promise<Result<null>> {
+  if (!(await ownsVenue(db, venueId, ownerId))) return invalid("That venue was not found.");
   if (!isCalendarDate(date)) return invalid("Choose a valid date.");
 
-  const removed = db
+  const removed = await db
     .prepare("DELETE FROM venue_blocks WHERE venue_id = ? AND date = ?")
     .run(venueId, date);
   if (removed.changes === 0) return invalid("That date is not blocked.");
@@ -606,22 +613,22 @@ export type VenueUpdate = VenueDetailsDraft & {
  * Updates a listing for the owner who owns it. The slug never changes, so shared
  * links keep working, and the moderation status stays as it is.
  */
-export function updateVenue(
-  db: Database.Database,
+export async function updateVenue(
+  db: Db,
   venueId: number,
   ownerId: number,
   draft: VenueUpdate,
-): Result<{ slug: string }> {
-  const venue = db
+): Promise<Result<{ slug: string }>> {
+  const venue = await db
     .prepare("SELECT id, owner_id, slug FROM venues WHERE id = ?")
-    .get(venueId) as { id: number; owner_id: number; slug: string } | undefined;
+    .get<{ id: number; owner_id: number; slug: string }>(venueId);
   if (!venue || venue.owner_id !== ownerId) return invalid("That venue was not found.");
 
   const valid = validateVenueDetails(draft);
   if (!valid.ok) return invalid(valid.message);
   const details = valid.value;
 
-  db.prepare(
+  await db.prepare(
     `UPDATE venues SET name = ?, tagline = ?, description = ?, type = ?, city = ?, address = ?,
                        capacity = ?, price_per_slot = ?, amenities = ?, image = COALESCE(?, image),
                        latitude = ?, longitude = ?, open_weekdays = ?

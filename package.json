@@ -14,16 +14,17 @@
     "payouts": "node --import tsx scripts/payouts.ts"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "aws4fetch": "^1.0.20",
-    "better-sqlite3": "^11.10.0",
     "ioredis": "^6.1.1",
     "next": "15.5.29",
+    "pg": "^8.23.1",
     "react": "19.1.1",
     "react-dom": "19.1.1"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.10.2",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.0.2",
     "@types/react-dom": "^19.0.2",
     "tsx": "^4.23.15",

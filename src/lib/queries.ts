@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import { getDb, SLOTS } from "./db";
 import { expireStaleHolds } from "./expiry";
 
@@ -69,12 +69,12 @@ export type VenueFilters = {
   sort?: string;
 };
 
-export function listVenues(filters: VenueFilters, database?: Database.Database): Venue[] {
+export async function listVenues(filters: VenueFilters, database?: Db): Promise<Venue[]> {
   const where = ["v.status = 'approved'"];
   const params: (string | number)[] = [];
 
   if (filters.q) {
-    where.push("(v.name LIKE ? OR v.tagline LIKE ? OR v.city LIKE ? OR v.type LIKE ?)");
+    where.push("(v.name ILIKE ? OR v.tagline ILIKE ? OR v.city ILIKE ? OR v.type ILIKE ?)");
     const like = `%${filters.q}%`;
     params.push(like, like, like, like);
   }
@@ -95,7 +95,7 @@ export function listVenues(filters: VenueFilters, database?: Database.Database):
     params.push(filters.maxPrice);
   }
   if (filters.amenity) {
-    where.push("v.amenities LIKE ?");
+    where.push("v.amenities ILIKE ?");
     params.push(`%${filters.amenity}%`);
   }
 
@@ -108,29 +108,29 @@ export function listVenues(filters: VenueFilters, database?: Database.Database):
           ? "v.capacity DESC"
           : "review_count DESC, v.capacity DESC";
 
-  const rows = (database ?? getDb())
+  const rows = await (database ?? (await getDb()))
     .prepare(`${VENUE_SELECT} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 60`)
-    .all(...params) as VenueRow[];
+    .all<VenueRow>(...params);
 
   return rows.map(toVenue);
 }
 
-export function getVenueBySlug(slug: string, database?: Database.Database): Venue | null {
-  const row = (database ?? getDb())
+export async function getVenueBySlug(slug: string, database?: Db): Promise<Venue | null> {
+  const row = await (database ?? (await getDb()))
     .prepare(`${VENUE_SELECT} WHERE v.slug = ?`)
-    .get(slug) as VenueRow | undefined;
+    .get<VenueRow>(slug);
   return row ? toVenue(row) : null;
 }
 
-export function getVenueById(id: number): Venue | null {
-  const row = getDb().prepare(`${VENUE_SELECT} WHERE v.id = ?`).get(id) as VenueRow | undefined;
+export async function getVenueById(id: number): Promise<Venue | null> {
+  const row = await (await getDb()).prepare(`${VENUE_SELECT} WHERE v.id = ?`).get<VenueRow>(id);
   return row ? toVenue(row) : null;
 }
 
-export function getCities(): string[] {
-  const rows = getDb()
+export async function getCities(): Promise<string[]> {
+  const rows = await (await getDb())
     .prepare("SELECT DISTINCT city FROM venues WHERE status = 'approved' ORDER BY city")
-    .all() as { city: string }[];
+    .all<{ city: string }>();
   return rows.map((row) => row.city);
 }
 
@@ -242,10 +242,10 @@ export function groupBookings(bookings: Booking[]): BookingGroup[] {
   });
 };
 
-export function getRenterBookings(userId: number, database?: Database.Database): Booking[] {
-  const db = database ?? getDb();
+export async function getRenterBookings(userId: number, database?: Db): Promise<Booking[]> {
+  const db = database ?? (await getDb());
   // Keep dashboards honest: an unanswered request past its deadline reads `expired`.
-  expireStaleHolds(db);
+  await expireStaleHolds(db);
   return db
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
@@ -258,19 +258,19 @@ export function getRenterBookings(userId: number, database?: Database.Database):
        WHERE b.renter_id = ?
        ORDER BY b.date DESC, b.id DESC`,
     )
-    .all(userId) as Booking[];
+    .all<Booking>(userId);
 }
 
-export function getOwnerVenues(ownerId: number): Venue[] {
-  const rows = getDb()
+export async function getOwnerVenues(ownerId: number): Promise<Venue[]> {
+  const rows = await (await getDb())
     .prepare(`${VENUE_SELECT} WHERE v.owner_id = ? ORDER BY v.created_at DESC`)
-    .all(ownerId) as VenueRow[];
+    .all<VenueRow>(ownerId);
   return rows.map(toVenue);
 }
 
-export function getOwnerBookings(ownerId: number, database?: Database.Database): Booking[] {
-  const db = database ?? getDb();
-  expireStaleHolds(db);
+export async function getOwnerBookings(ownerId: number, database?: Db): Promise<Booking[]> {
+  const db = database ?? (await getDb());
+  await expireStaleHolds(db);
   return db
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
@@ -285,16 +285,16 @@ export function getOwnerBookings(ownerId: number, database?: Database.Database):
        WHERE v.owner_id = ?
        ORDER BY b.date ASC, b.id DESC`,
     )
-    .all(ownerId) as Booking[];
+    .all<Booking>(ownerId);
 }
 
-export function getBookedSlots(venueId: number, fromDate: string) {
-  return getDb()
+export async function getBookedSlots(venueId: number, fromDate: string): Promise<{ date: string; slot: string }[]> {
+  return (await getDb())
     .prepare(
       `SELECT date, slot FROM bookings
        WHERE venue_id = ? AND date >= ? AND status IN ('pending', 'confirmed')`,
     )
-    .all(venueId, fromDate) as { date: string; slot: string }[];
+    .all<{ date: string; slot: string }>(venueId, fromDate);
 }
 
 export type VenueBlock = {
@@ -306,37 +306,37 @@ export type VenueBlock = {
 };
 
 /** Whole dates an owner keeps off the calendar, soonest first. */
-export function getVenueBlocks(
+export async function getVenueBlocks(
   venueId: number,
   fromDate?: string,
-  database?: Database.Database,
-): VenueBlock[] {
+  database?: Db,
+): Promise<VenueBlock[]> {
   const filter = fromDate ? " AND date >= ?" : "";
   const params: (number | string)[] = fromDate ? [venueId, fromDate] : [venueId];
-  return (database ?? getDb())
+  return (database ?? (await getDb()))
     .prepare(`SELECT * FROM venue_blocks WHERE venue_id = ?${filter} ORDER BY date ASC`)
-    .all(...params) as VenueBlock[];
+    .all<VenueBlock>(...params);
 }
 
-export function getBlockedDate(
+export async function getBlockedDate(
   venueId: number,
   date: string,
-  database?: Database.Database,
-): VenueBlock | null {
-  const row = (database ?? getDb())
+  database?: Db,
+): Promise<VenueBlock | null> {
+  const row = await (database ?? (await getDb()))
     .prepare("SELECT * FROM venue_blocks WHERE venue_id = ? AND date = ?")
-    .get(venueId, date) as VenueBlock | undefined;
+    .get<VenueBlock>(venueId, date);
   return row ?? null;
 }
 
-export function getReviews(venueId: number) {
-  return getDb()
+export async function getReviews(venueId: number) {
+  return (await getDb())
     .prepare(
       `SELECT r.rating, r.comment, r.created_at, u.name AS author
        FROM reviews r JOIN users u ON u.id = r.user_id
        WHERE r.venue_id = ? ORDER BY r.id DESC`,
     )
-    .all(venueId) as { rating: number; comment: string; created_at: string; author: string }[];
+    .all<{ rating: number; comment: string; created_at: string; author: string }>(venueId);
 }
 
 export type PendingVenue = {
@@ -353,8 +353,8 @@ export type PendingVenue = {
   created_at: string;
 };
 
-export function getPendingVenues(): PendingVenue[] {
-  return getDb()
+export async function getPendingVenues(): Promise<PendingVenue[]> {
+  return (await getDb())
     .prepare(
       `SELECT v.id, v.slug, v.name, v.type, v.city, v.capacity,
               v.price_per_slot AS price, v.image, v.created_at,
@@ -363,7 +363,7 @@ export function getPendingVenues(): PendingVenue[] {
        WHERE v.status = 'pending'
        ORDER BY v.created_at ASC`,
     )
-    .all() as PendingVenue[];
+    .all<PendingVenue>();
 }
 
 export type AdminStats = {
@@ -376,23 +376,24 @@ export type AdminStats = {
   gmv: number;
 };
 
-export function getAdminStats(): AdminStats {
-  const one = (sql: string, ...params: (string | number)[]) =>
-    (getDb().prepare(sql).get(...params) as { n: number }).n;
+export async function getAdminStats(): Promise<AdminStats> {
+  const db = await getDb();
+  const one = async (sql: string, ...params: (string | number)[]) =>
+    (await db.prepare(sql).get<{ n: number }>(...params))?.n ?? 0;
 
   return {
-    approved: one("SELECT COUNT(*) AS n FROM venues WHERE status = 'approved'"),
-    pending: one("SELECT COUNT(*) AS n FROM venues WHERE status = 'pending'"),
-    owners: one("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'"),
-    renters: one("SELECT COUNT(*) AS n FROM users WHERE role = 'renter'"),
-    bookings: one("SELECT COUNT(*) AS n FROM bookings"),
-    confirmed: one("SELECT COUNT(*) AS n FROM bookings WHERE status = 'confirmed'"),
-    gmv: one("SELECT COALESCE(SUM(total), 0) AS n FROM bookings WHERE status = 'confirmed'"),
+    approved: await one("SELECT COUNT(*) AS n FROM venues WHERE status = 'approved'"),
+    pending: await one("SELECT COUNT(*) AS n FROM venues WHERE status = 'pending'"),
+    owners: await one("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'"),
+    renters: await one("SELECT COUNT(*) AS n FROM users WHERE role = 'renter'"),
+    bookings: await one("SELECT COUNT(*) AS n FROM bookings"),
+    confirmed: await one("SELECT COUNT(*) AS n FROM bookings WHERE status = 'confirmed'"),
+    gmv: await one("SELECT COALESCE(SUM(total), 0) AS n FROM bookings WHERE status = 'confirmed'"),
   };
 }
 
-export function getRecentBookings(limit = 8): Booking[] {
-  return getDb()
+export async function getRecentBookings(limit = 8): Promise<Booking[]> {
+  return (await getDb())
     .prepare(
       `SELECT b.*, v.name AS venue_name, v.slug AS venue_slug, v.image AS venue_image,
               v.city AS venue_city, v.price_per_slot AS venue_price, u.name AS renter_name,
@@ -404,5 +405,5 @@ export function getRecentBookings(limit = 8): Booking[] {
        LEFT JOIN payments p ON p.booking_id = b.id
        ORDER BY b.id DESC LIMIT ?`,
     )
-    .all(limit) as Booking[];
+    .all<Booking>(limit);
 }

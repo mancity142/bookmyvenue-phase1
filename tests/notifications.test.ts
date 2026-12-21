@@ -59,10 +59,10 @@ function notice(overrides: Partial<BookingRequestNotice> = {}): BookingRequestNo
 
 describe("owner notifications for booking requests", () => {
   it("queues one notification per request, whatever the slot count", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const single = await request(fixture);
-      const inbox = listNotifications(fixture.db, fixture.maya);
+      const inbox = await listNotifications(fixture.db, fixture.maya);
       assert.equal(inbox.length, 1);
 
       const [queued] = inbox;
@@ -77,44 +77,44 @@ describe("owner notifications for booking requests", () => {
       assert.match(queued.body, /₹42,000/);
 
       const multi = await request(fixture, ["morning", "evening"], fixture.banquet, "2030-05-15");
-      const twoRows = listNotifications(fixture.db, fixture.maya);
+      const twoRows = await listNotifications(fixture.db, fixture.maya);
       assert.equal(twoRows.length, 2);
       assert.equal(twoRows[0].dedupe_key, multi.groupId);
       assert.match(twoRows[0].body, /Morning \+ Evening/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("sends the notification to the owner, not to the guest or another owner", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await request(fixture);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 1);
-      assert.equal(listNotifications(fixture.db, fixture.riya).length, 0);
-      assert.equal(listNotifications(fixture.db, fixture.dev).length, 0);
-      assert.equal(unreadNotificationCount(fixture.db, fixture.riya), 0);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 1);
+      assert.equal((await listNotifications(fixture.db, fixture.riya)).length, 0);
+      assert.equal((await listNotifications(fixture.db, fixture.dev)).length, 0);
+      assert.equal(await unreadNotificationCount(fixture.db, fixture.riya), 0);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("never queues a second row for the same request", () => {
-    const fixture = createFixture();
+  it("never queues a second row for the same request", async () => {
+    const fixture = await createFixture();
     try {
-      const first = notifyBookingRequest(fixture.db, notice({ ownerId: fixture.maya }));
+      const first = await notifyBookingRequest(fixture.db, notice({ ownerId: fixture.maya }));
       assert.notEqual(first, null);
-      const again = notifyBookingRequest(fixture.db, notice({ ownerId: fixture.maya }));
+      const again = await notifyBookingRequest(fixture.db, notice({ ownerId: fixture.maya }));
       assert.equal(again, null);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 1);
-      assert.equal(pendingNotificationCount(fixture.db), 1);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 1);
+      assert.equal(await pendingNotificationCount(fixture.db), 1);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("queues nothing when the request loses the slot", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await request(fixture);
       const clash = await createBookingGroup(fixture.db, {
@@ -126,33 +126,33 @@ describe("owner notifications for booking requests", () => {
         price: 42000,
       });
       assert.equal(clash.ok, false);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 1);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 1);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("keeps unread state per user and marks it read once", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await request(fixture);
       await request(fixture, ["evening"], fixture.pendingHall);
-      assert.equal(unreadNotificationCount(fixture.db, fixture.maya), 1);
-      assert.equal(unreadNotificationCount(fixture.db, fixture.dev), 1);
+      assert.equal(await unreadNotificationCount(fixture.db, fixture.maya), 1);
+      assert.equal(await unreadNotificationCount(fixture.db, fixture.dev), 1);
 
-      assert.equal(markAllNotificationsRead(fixture.db, fixture.maya), 1);
-      assert.equal(unreadNotificationCount(fixture.db, fixture.maya), 0);
-      assert.equal(unreadNotificationCount(fixture.db, fixture.dev), 1);
-      assert.equal(listNotifications(fixture.db, fixture.maya, { unreadOnly: true }).length, 0);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 1);
-      assert.equal(markAllNotificationsRead(fixture.db, fixture.maya), 0);
+      assert.equal(await markAllNotificationsRead(fixture.db, fixture.maya), 1);
+      assert.equal(await unreadNotificationCount(fixture.db, fixture.maya), 0);
+      assert.equal(await unreadNotificationCount(fixture.db, fixture.dev), 1);
+      assert.equal((await listNotifications(fixture.db, fixture.maya, { unreadOnly: true })).length, 0);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 1);
+      assert.equal(await markAllNotificationsRead(fixture.db, fixture.maya), 0);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("delivers each pending row once and records when it went out", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await request(fixture);
       const delivered: string[] = [];
@@ -165,23 +165,23 @@ describe("owner notifications for booking requests", () => {
       assert.deepEqual(first, { delivered: 1, retried: 0, failed: 0 });
       assert.deepEqual(delivered, ["maya@test.local: New request for Test Banquet"]);
 
-      const [sent] = listNotifications(fixture.db, fixture.maya);
+      const [sent] = await listNotifications(fixture.db, fixture.maya);
       assert.equal(sent.status, "sent");
       assert.equal(sent.attempts, 1);
       assert.ok(sent.sent_at);
-      assert.equal(pendingNotifications(fixture.db).length, 0);
+      assert.equal((await pendingNotifications(fixture.db)).length, 0);
 
       const second = await deliverOutbox(fixture.db, {
         transport: () => assert.fail("nothing should be delivered twice"),
       });
       assert.deepEqual(second, { delivered: 0, retried: 0, failed: 0 });
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("keeps a failed delivery queued, then parks it after the attempt limit", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await request(fixture);
       const failing = () => {
@@ -191,7 +191,7 @@ describe("owner notifications for booking requests", () => {
       const first = await deliverOutbox(fixture.db, { transport: failing });
       assert.deepEqual(first, { delivered: 0, retried: 1, failed: 0 });
 
-      let row = listNotifications(fixture.db, fixture.maya)[0];
+      let row = (await listNotifications(fixture.db, fixture.maya))[0];
       assert.equal(row.status, "pending");
       assert.equal(row.attempts, 1);
       assert.equal(row.last_error, "relay down");
@@ -202,7 +202,7 @@ describe("owner notifications for booking requests", () => {
       const last = await deliverOutbox(fixture.db, { transport: failing });
       assert.deepEqual(last, { delivered: 0, retried: 0, failed: 1 });
 
-      row = listNotifications(fixture.db, fixture.maya)[0];
+      row = (await listNotifications(fixture.db, fixture.maya))[0];
       assert.equal(row.status, "failed");
       assert.equal(row.attempts, MAX_DELIVERY_ATTEMPTS);
 
@@ -210,16 +210,16 @@ describe("owner notifications for booking requests", () => {
         transport: () => assert.fail("failed rows are not retried"),
       });
       assert.deepEqual(after, { delivered: 0, retried: 0, failed: 0 });
-      assert.equal(pendingNotificationCount(fixture.db), 0);
+      assert.equal(await pendingNotificationCount(fixture.db), 0);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("backfills requests that were queued before the outbox existed", () => {
-    const fixture = createFixture();
+  it("backfills requests that were queued before the outbox existed", async () => {
+    const fixture = await createFixture();
     try {
-      const booking = createBookingRequest(fixture.db, {
+      const booking = await createBookingRequest(fixture.db, {
         venueId: fixture.banquet,
         renterId: fixture.riya,
         date: "2030-06-01",
@@ -228,22 +228,22 @@ describe("owner notifications for booking requests", () => {
         total: 42000,
       });
       assert.equal(booking.ok, true);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 0);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 0);
 
-      assert.equal(backfillRequestNotifications(fixture.db), 1);
-      assert.equal(backfillRequestNotifications(fixture.db), 0);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 1);
-      assert.match(listNotifications(fixture.db, fixture.maya)[0].body, /Afternoon/);
+      assert.equal(await backfillRequestNotifications(fixture.db), 1);
+      assert.equal(await backfillRequestNotifications(fixture.db), 0);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 1);
+      assert.match((await listNotifications(fixture.db, fixture.maya))[0].body, /Afternoon/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("sends a pending notification as an email through Resend", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await request(fixture);
-      const [queued] = pendingNotifications(fixture.db);
+      const [queued] = await pendingNotifications(fixture.db);
       const calls: { url: string; init?: RequestInit }[] = [];
       const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
         calls.push({ url: String(url), init });
@@ -273,14 +273,14 @@ describe("owner notifications for booking requests", () => {
         subject: queued.subject,
         text: queued.body,
       });
-      assert.equal(listNotifications(fixture.db, fixture.maya)[0].status, "sent");
+      assert.equal((await listNotifications(fixture.db, fixture.maya))[0].status, "sent");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("keeps a row pending when the email provider rejects it or has no recipient", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await request(fixture);
       const rejecting = (async () =>
@@ -293,7 +293,7 @@ describe("owner notifications for booking requests", () => {
         transport: emailTransport({ apiKey: "re_test_key", from: "notify@bookmyvenue.com" }, rejecting),
       });
       assert.deepEqual(first, { delivered: 0, retried: 1, failed: 0 });
-      const [row] = pendingNotifications(fixture.db);
+      const [row] = await pendingNotifications(fixture.db);
       assert.equal(row.status, "pending");
       assert.equal(row.last_error, "Email provider returned HTTP 422");
 
@@ -307,19 +307,19 @@ describe("owner notifications for booking requests", () => {
         await noRecipient({ ...row, recipient_email: null });
       }, /no recipient email/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("sends a pending notification as a WhatsApp template message", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      assert.deepEqual(setWhatsappPhone(fixture.db, fixture.maya, "+91 98765 43210"), {
+      assert.deepEqual(await setWhatsappPhone(fixture.db, fixture.maya, "+91 98765 43210"), {
         ok: true,
         value: "+919876543210",
       });
       await request(fixture);
-      const [queued] = pendingNotifications(fixture.db);
+      const [queued] = await pendingNotifications(fixture.db);
       assert.equal(queued.recipient_phone, "+919876543210");
 
       const calls: { url: string; init?: RequestInit }[] = [];
@@ -360,16 +360,16 @@ describe("owner notifications for booking requests", () => {
           ],
         },
       });
-      assert.equal(listNotifications(fixture.db, fixture.maya)[0].status, "sent");
+      assert.equal((await listNotifications(fixture.db, fixture.maya))[0].status, "sent");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("keeps a row pending when WhatsApp rejects it or the owner saved no number", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      setWhatsappPhone(fixture.db, fixture.maya, "+91 98765 43210");
+      await setWhatsappPhone(fixture.db, fixture.maya, "+91 98765 43210");
       await request(fixture);
       const rejecting = (async () =>
         new Response(JSON.stringify({ error: { message: "bad template" } }), {
@@ -381,7 +381,7 @@ describe("owner notifications for booking requests", () => {
         transport: whatsappTransport({ token: "wa_test_token", phoneId: "1234567890" }, rejecting),
       });
       assert.deepEqual(first, { delivered: 0, retried: 1, failed: 0 });
-      const [row] = pendingNotifications(fixture.db);
+      const [row] = await pendingNotifications(fixture.db);
       assert.equal(row.status, "pending");
       assert.equal(row.last_error, "WhatsApp provider returned HTTP 400");
 
@@ -395,12 +395,12 @@ describe("owner notifications for booking requests", () => {
         await noNumber({ ...row, recipient_phone: null });
       }, /no WhatsApp number/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("validates and saves an owner's WhatsApp number", () => {
-    const fixture = createFixture();
+  it("validates and saves an owner's WhatsApp number", async () => {
+    const fixture = await createFixture();
     try {
       assert.deepEqual(validateWhatsappPhone(""), { ok: true, value: null });
       assert.deepEqual(validateWhatsappPhone("+91 98765-43210"), {
@@ -410,24 +410,24 @@ describe("owner notifications for booking requests", () => {
       assert.deepEqual(validateWhatsappPhone("9876543210"), { ok: true, value: "+9876543210" });
       assert.equal(validateWhatsappPhone("12345").ok, false);
 
-      assert.equal(setWhatsappPhone(fixture.db, fixture.maya, "+91 98765 43210").ok, true);
-      assert.equal(getWhatsappPhone(fixture.db, fixture.maya), "+919876543210");
-      assert.equal(getWhatsappPhone(fixture.db, fixture.dev), null);
+      assert.equal((await setWhatsappPhone(fixture.db, fixture.maya, "+91 98765 43210")).ok, true);
+      assert.equal(await getWhatsappPhone(fixture.db, fixture.maya), "+919876543210");
+      assert.equal(await getWhatsappPhone(fixture.db, fixture.dev), null);
 
-      assert.equal(setWhatsappPhone(fixture.db, fixture.maya, "not-a-number").ok, false);
-      assert.equal(getWhatsappPhone(fixture.db, fixture.maya), "+919876543210");
+      assert.equal((await setWhatsappPhone(fixture.db, fixture.maya, "not-a-number")).ok, false);
+      assert.equal(await getWhatsappPhone(fixture.db, fixture.maya), "+919876543210");
 
-      assert.deepEqual(setWhatsappPhone(fixture.db, fixture.maya, "  "), {
+      assert.deepEqual(await setWhatsappPhone(fixture.db, fixture.maya, "  "), {
         ok: true,
         value: null,
       });
-      assert.equal(getWhatsappPhone(fixture.db, fixture.maya), null);
+      assert.equal(await getWhatsappPhone(fixture.db, fixture.maya), null);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("picks the outbox channel: webhook, then Resend email, then WhatsApp, then console", () => {
+  it("picks the outbox channel: webhook, then Resend email, then WhatsApp, then console", async () => {
     assert.equal(outboxTransport({}).channel, "console");
     assert.equal(outboxTransport({ NOTIFY_WEBHOOK_URL: "https://relay.test/hook" }).channel, "webhook");
     assert.equal(

@@ -55,7 +55,7 @@ async function duePayout(fixture: Fixture): Promise<number> {
   });
   if (!created.ok) throw new Error(created.message);
 
-  const accepted = respondToBooking(
+  const accepted = await respondToBooking(
     fixture.db,
     created.value.bookingIds[0],
     fixture.maya,
@@ -63,19 +63,19 @@ async function duePayout(fixture: Fixture): Promise<number> {
   );
   if (!accepted.ok) throw new Error(accepted.message);
 
-  const checkout = createDepositCheckout(fixture.db, {
+  const checkout = await createDepositCheckout(fixture.db, {
     groupId: created.value.groupId,
     renterId: fixture.riya,
   });
   if (!checkout.ok) throw new Error(checkout.message);
-  const paid = payDeposit(fixture.db, checkout.value.reference, fixture.riya);
+  const paid = await payDeposit(fixture.db, checkout.value.reference, fixture.riya);
   if (!paid.ok) throw new Error(paid.message);
 
-  fixture.db
+  await fixture.db
     .prepare("UPDATE bookings SET date = '2020-01-01' WHERE group_id = ?")
     .run(created.value.groupId);
 
-  const row = fixture.db
+  const row = await fixture.db
     .prepare("SELECT id FROM payouts WHERE owner_id = ?")
     .get(fixture.maya) as { id: number };
   return row.id;
@@ -101,7 +101,7 @@ function neverFetch(): typeof fetch {
 }
 
 describe("payout details", () => {
-  it("validates and normalises bank and UPI details", () => {
+  it("validates and normalises bank and UPI details", async () => {
     const validBank = validatePayoutAccount(bank);
     assert.equal(validBank.ok, true);
     if (validBank.ok) {
@@ -133,22 +133,22 @@ describe("payout details", () => {
     assert.equal(validatePayoutAccount({ ...upi, upiId: "" }).ok, false);
   });
 
-  it("saves one account per owner and leaves it alone when a save is invalid", () => {
-    const fixture = createFixture();
+  it("saves one account per owner and leaves it alone when a save is invalid", async () => {
+    const fixture = await createFixture();
     try {
-      assert.equal(getPayoutAccount(fixture.db, fixture.maya), null);
+      assert.equal(await getPayoutAccount(fixture.db, fixture.maya), null);
 
-      const savedBank = savePayoutAccount(fixture.db, fixture.maya, bank);
+      const savedBank = await savePayoutAccount(fixture.db, fixture.maya, bank);
       assert.equal(savedBank.ok, true);
-      const stored = getPayoutAccount(fixture.db, fixture.maya);
+      const stored = await getPayoutAccount(fixture.db, fixture.maya);
       assert.ok(stored);
       assert.equal(stored.method, "bank");
       assert.equal(stored.ifsc, "HDFC0001234");
       assert.equal(stored.phone, "919876543210");
 
       // Switching to UPI replaces the bank fields.
-      assert.equal(savePayoutAccount(fixture.db, fixture.maya, upi).ok, true);
-      const switched = getPayoutAccount(fixture.db, fixture.maya);
+      assert.equal((await savePayoutAccount(fixture.db, fixture.maya, upi)).ok, true);
+      const switched = await getPayoutAccount(fixture.db, fixture.maya);
       assert.ok(switched);
       assert.equal(switched.method, "upi");
       assert.equal(switched.upi_id, "maya@okhdfcbank");
@@ -156,22 +156,22 @@ describe("payout details", () => {
       assert.equal(switched.ifsc, null);
 
       // An invalid save keeps the saved account.
-      assert.equal(savePayoutAccount(fixture.db, fixture.maya, { ...upi, upiId: "bad" }).ok, false);
-      assert.equal(getPayoutAccount(fixture.db, fixture.maya)?.upi_id, "maya@okhdfcbank");
+      assert.equal((await savePayoutAccount(fixture.db, fixture.maya, { ...upi, upiId: "bad" })).ok, false);
+      assert.equal((await getPayoutAccount(fixture.db, fixture.maya))?.upi_id, "maya@okhdfcbank");
 
       // Another owner has no account.
-      assert.equal(getPayoutAccount(fixture.db, fixture.dev), null);
+      assert.equal(await getPayoutAccount(fixture.db, fixture.dev), null);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
 
 describe("provider payout transfers", () => {
   it("sends a due payout once through RazorpayX and marks it paid for both views", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      savePayoutAccount(fixture.db, fixture.maya, bank);
+      await savePayoutAccount(fixture.db, fixture.maya, bank);
       const payoutId = await duePayout(fixture);
 
       const calls: { url: string; init?: RequestInit }[] = [];
@@ -220,7 +220,7 @@ describe("provider payout transfers", () => {
         },
       });
 
-      const row = fixture.db
+      const row = await fixture.db
         .prepare("SELECT status, reference, paid_at, last_error FROM payouts WHERE id = ?")
         .get(payoutId) as {
         status: string;
@@ -234,8 +234,8 @@ describe("provider payout transfers", () => {
       assert.equal(row.last_error, null);
 
       // Owner studio and admin ledger read the same paid row.
-      assert.deepEqual(payoutSummary(fixture.db, fixture.maya), { pending: 0, paid: 42000 });
-      const ledgerRow = adminLedger(fixture.db).find((entry) => entry.payout_id === payoutId);
+      assert.deepEqual(await payoutSummary(fixture.db, fixture.maya), { pending: 0, paid: 42000 });
+      const ledgerRow = (await adminLedger(fixture.db)).find((entry) => entry.payout_id === payoutId);
       assert.ok(ledgerRow);
       assert.equal(ledgerRow.payout_status, "paid");
       assert.equal(ledgerRow.payout_reference, "pout_123");
@@ -248,19 +248,19 @@ describe("provider payout transfers", () => {
         fetchImpl: neverFetch(),
       });
       assert.deepEqual(retry, { due: 0, sent: 0, failed: 0, skipped: 0 });
-      const after = fixture.db
+      const after = await fixture.db
         .prepare("SELECT reference FROM payouts WHERE id = ?")
         .get(payoutId) as { reference: string };
       assert.equal(after.reference, "pout_123");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("sends a UPI payout with a VPA fund account", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      savePayoutAccount(fixture.db, fixture.maya, upi);
+      await savePayoutAccount(fixture.db, fixture.maya, upi);
       const payoutId = await duePayout(fixture);
 
       const calls: { url: string; init?: RequestInit }[] = [];
@@ -282,20 +282,20 @@ describe("provider payout transfers", () => {
       assert.equal(body.fund_account.account_type, "vpa");
       assert.equal(body.fund_account.vpa.address, "maya@okhdfcbank");
 
-      const row = fixture.db
+      const row = await fixture.db
         .prepare("SELECT status, reference FROM payouts WHERE id = ?")
         .get(payoutId) as { status: string; reference: string };
       assert.equal(row.status, "paid");
       assert.equal(row.reference, "pout_upi_1");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("keeps a failed transfer pending, records the error and retries on the next run", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      savePayoutAccount(fixture.db, fixture.maya, bank);
+      await savePayoutAccount(fixture.db, fixture.maya, bank);
       const payoutId = await duePayout(fixture);
 
       const failed = await transferDuePayouts(fixture.db, {
@@ -308,7 +308,7 @@ describe("provider payout transfers", () => {
       });
       assert.deepEqual(failed, { due: 1, sent: 0, failed: 1, skipped: 0 });
 
-      const row = fixture.db
+      const row = await fixture.db
         .prepare("SELECT status, reference, paid_at, last_error FROM payouts WHERE id = ?")
         .get(payoutId) as {
         status: string;
@@ -321,8 +321,8 @@ describe("provider payout transfers", () => {
       assert.equal(row.paid_at, null);
       assert.equal(row.last_error, "Payout provider returned HTTP 400: Insufficient balance");
 
-      assert.deepEqual(payoutSummary(fixture.db, fixture.maya), { pending: 42000, paid: 0 });
-      const pendingRow = adminLedger(fixture.db).find((entry) => entry.payout_id === payoutId);
+      assert.deepEqual(await payoutSummary(fixture.db, fixture.maya), { pending: 42000, paid: 0 });
+      const pendingRow = (await adminLedger(fixture.db)).find((entry) => entry.payout_id === payoutId);
       assert.equal(pendingRow?.payout_status, "pending");
       assert.equal(pendingRow?.payout_last_error, row.last_error);
 
@@ -336,19 +336,19 @@ describe("provider payout transfers", () => {
       });
       assert.deepEqual(retried, { due: 1, sent: 1, failed: 0, skipped: 0 });
 
-      const paid = fixture.db
+      const paid = await fixture.db
         .prepare("SELECT status, reference, last_error FROM payouts WHERE id = ?")
         .get(payoutId) as { status: string; reference: string; last_error: string | null };
       assert.equal(paid.status, "paid");
       assert.equal(paid.reference, "pout_retry");
       assert.equal(paid.last_error, null);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("records an error and sends nothing when the owner saved no payout details", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const payoutId = await duePayout(fixture);
 
@@ -359,24 +359,23 @@ describe("provider payout transfers", () => {
       });
       assert.deepEqual(summary, { due: 1, sent: 0, failed: 1, skipped: 0 });
 
-      const row = fixture.db
+      const row = await fixture.db
         .prepare("SELECT status, last_error FROM payouts WHERE id = ?")
         .get(payoutId) as { status: string; last_error: string | null };
       assert.equal(row.status, "pending");
       assert.equal(row.last_error, "The owner has not saved payout details.");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("requires the RazorpayX credentials before sending", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      savePayoutAccount(fixture.db, fixture.maya, bank);
+      await savePayoutAccount(fixture.db, fixture.maya, bank);
       const payoutId = await duePayout(fixture);
 
-      await assert.rejects(
-        transferDuePayouts(fixture.db, {
+      await assert.rejects(transferDuePayouts(fixture.db, {
           today: TODAY,
           env: { PAYOUT_PROVIDER: "razorpayx" },
           fetchImpl: neverFetch(),
@@ -384,14 +383,14 @@ describe("provider payout transfers", () => {
         /RAZORPAYX_KEY_ID/,
       );
 
-      const row = fixture.db
+      const row = await fixture.db
         .prepare("SELECT status, reference, last_error FROM payouts WHERE id = ?")
         .get(payoutId) as { status: string; reference: string | null; last_error: string | null };
       assert.equal(row.status, "pending");
       assert.equal(row.reference, null);
       assert.equal(row.last_error, null);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
@@ -399,7 +398,7 @@ describe("provider payout transfers", () => {
     assert.equal(payoutProviderName({}), "demo");
     assert.equal(payoutProviderName({ PAYOUT_PROVIDER: "razorpayx" }), "razorpayx");
 
-    const demoFixture = createFixture();
+    const demoFixture = await createFixture();
     try {
       const payoutId = await duePayout(demoFixture);
       const demo = await transferDuePayouts(demoFixture.db, {
@@ -408,16 +407,16 @@ describe("provider payout transfers", () => {
         fetchImpl: neverFetch(),
       });
       assert.deepEqual(demo, { due: 1, sent: 1, failed: 0, skipped: 0 });
-      const row = demoFixture.db
+      const row = await demoFixture.db
         .prepare("SELECT status, reference FROM payouts WHERE id = ?")
         .get(payoutId) as { status: string; reference: string };
       assert.equal(row.status, "paid");
       assert.match(row.reference, /^demo_payout_/);
     } finally {
-      demoFixture.close();
+      await demoFixture.close();
     }
 
-    const otherFixture = createFixture();
+    const otherFixture = await createFixture();
     try {
       const payoutId = await duePayout(otherFixture);
       const other = await transferDuePayouts(otherFixture.db, {
@@ -426,13 +425,13 @@ describe("provider payout transfers", () => {
         fetchImpl: neverFetch(),
       });
       assert.deepEqual(other, { due: 1, sent: 0, failed: 0, skipped: 1 });
-      const row = otherFixture.db
+      const row = await otherFixture.db
         .prepare("SELECT status, reference FROM payouts WHERE id = ?")
         .get(payoutId) as { status: string; reference: string | null };
       assert.equal(row.status, "pending");
       assert.equal(row.reference, null);
     } finally {
-      otherFixture.close();
+      await otherFixture.close();
     }
   });
 });

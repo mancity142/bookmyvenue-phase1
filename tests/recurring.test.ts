@@ -44,7 +44,7 @@ function details(overrides: Partial<VenueDetailsDraft> = {}): VenueDetailsDraft 
 }
 
 describe("recurring open days", () => {
-  it("parses, formats and validates weekday lists", () => {
+  it("parses, formats and validates weekday lists", async () => {
     assert.deepEqual(parseOpenWeekdays("1,3,5"), [1, 3, 5]);
     assert.deepEqual(parseOpenWeekdays(""), [0, 1, 2, 3, 4, 5, 6]);
     assert.deepEqual(parseOpenWeekdays("9,2,x,2"), [2]);
@@ -57,19 +57,19 @@ describe("recurring open days", () => {
     assert.equal(validateOpenWeekdays(["Monday"]).ok, false);
   });
 
-  it("opens every day by default and respects the saved weekdays", () => {
-    const fixture = createFixture();
+  it("opens every day by default and respects the saved weekdays", async () => {
+    const fixture = await createFixture();
     try {
-      const venue = getVenueBySlug("test-banquet", fixture.db);
+      const venue = await getVenueBySlug("test-banquet", fixture.db);
       assert.ok(venue);
       assert.deepEqual(venue.open_weekdays, [0, 1, 2, 3, 4, 5, 6]);
-      assert.equal(isVenueClosedOn(fixture.db, venue.id, DATE), false);
+      assert.equal(await isVenueClosedOn(fixture.db, venue.id, DATE), false);
 
       const weekday = dateWeekday(DATE);
       assert.equal(isVenueOpenOn([weekday], DATE), true);
       assert.equal(isVenueOpenOn(everyDayExcept(weekday), DATE), false);
 
-      const result = updateVenue(
+      const result = await updateVenue(
         fixture.db,
         venue.id,
         venue.owner_id,
@@ -77,19 +77,19 @@ describe("recurring open days", () => {
       );
       assert.equal(result.ok, true);
 
-      const updated = getVenueBySlug("test-banquet", fixture.db);
+      const updated = await getVenueBySlug("test-banquet", fixture.db);
       assert.ok(updated);
       assert.deepEqual(updated.open_weekdays, everyDayExcept(weekday));
-      assert.equal(isVenueClosedOn(fixture.db, venue.id, DATE), true);
+      assert.equal(await isVenueClosedOn(fixture.db, venue.id, DATE), true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("rejects validation on a closed weekday with a clear message", () => {
-    const fixture = createFixture();
+  it("rejects validation on a closed weekday with a clear message", async () => {
+    const fixture = await createFixture();
     try {
-      const venue = getVenueBySlug("test-banquet", fixture.db);
+      const venue = await getVenueBySlug("test-banquet", fixture.db);
       assert.ok(venue);
       const closedVenue = { ...venue, openWeekdays: everyDayExcept(dateWeekday(DATE)) };
 
@@ -118,15 +118,15 @@ describe("recurring open days", () => {
         true,
       );
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("rejects requests on closed weekdays and holds nothing", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const weekday = dateWeekday(DATE);
-      updateVenue(
+      await updateVenue(
         fixture.db,
         fixture.banquet,
         fixture.maya,
@@ -144,7 +144,7 @@ describe("recurring open days", () => {
       assert.equal(group.ok, false);
       assert.equal(group.ok ? "" : group.message, CLOSED_DAY_MESSAGE);
 
-      const single = createBookingRequest(fixture.db, {
+      const single = await createBookingRequest(fixture.db, {
         venueId: fixture.banquet,
         renterId: fixture.riya,
         date: DATE,
@@ -155,12 +155,12 @@ describe("recurring open days", () => {
       assert.equal(single.ok, false);
       assert.equal(single.ok ? "" : single.message, CLOSED_DAY_MESSAGE);
 
-      const held = fixture.db.prepare("SELECT COUNT(*) AS n FROM bookings").get() as { n: number };
+      const held = await fixture.db.prepare("SELECT COUNT(*) AS n FROM bookings").get() as { n: number };
       assert.equal(held.n, 0);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 0);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 0);
 
       // Opening the weekday again lets the request through.
-      updateVenue(fixture.db, fixture.banquet, fixture.maya, details());
+      await updateVenue(fixture.db, fixture.banquet, fixture.maya, details());
       const reopened = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
         renterId: fixture.riya,
@@ -171,16 +171,16 @@ describe("recurring open days", () => {
       });
       assert.equal(reopened.ok, true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
 
 describe("full-day holds", () => {
   it("expands full-day into one group with a row for every slot", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      const venue = getVenueBySlug("test-banquet", fixture.db);
+      const venue = await getVenueBySlug("test-banquet", fixture.db);
       assert.ok(venue);
 
       const validation = validateSlotBooking(
@@ -205,7 +205,7 @@ describe("full-day holds", () => {
       assert.equal(created.value.total, 126000);
       assert.equal(created.value.bookingIds.length, 3);
 
-      const rows = fixture.db
+      const rows = await fixture.db
         .prepare("SELECT slot, group_id, total FROM bookings WHERE date = ? ORDER BY slot")
         .all(DATE) as { slot: string; group_id: string; total: number }[];
       assert.equal(rows.length, 3);
@@ -216,15 +216,15 @@ describe("full-day holds", () => {
       );
       assert.ok(rows.every((row) => row.total === 42000));
 
-      const notice = listNotifications(fixture.db, fixture.maya)[0];
+      const notice = (await listNotifications(fixture.db, fixture.maya))[0];
       assert.match(notice?.body ?? "", /Morning \+ Afternoon \+ Evening/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("clashes with a single-slot booking and rolls the whole day back", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const single = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
@@ -247,18 +247,18 @@ describe("full-day holds", () => {
       assert.equal(fullDay.ok, false);
       assert.match(fullDay.ok ? "" : fullDay.message, /just taken/);
 
-      const rows = fixture.db
+      const rows = await fixture.db
         .prepare("SELECT slot, renter_id FROM bookings WHERE venue_id = ? AND date = ?")
         .all(fixture.banquet, "2030-05-15") as { slot: string; renter_id: number }[];
       assert.deepEqual(rows, [{ slot: "evening", renter_id: fixture.arjun }]);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 1);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 1);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("blocks single-slot requests for a date already held as a full day", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const fullDay = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
@@ -283,7 +283,7 @@ describe("full-day holds", () => {
         assert.match(clash.ok ? "" : clash.message, /just taken/);
       }
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });

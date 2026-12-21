@@ -60,8 +60,8 @@ export default async function OwnerPage({ searchParams }: Props) {
   const user = await requireUser("owner", "/owner");
   const query = await searchParams;
 
-  const venues = getOwnerVenues(user.id);
-  const groups = groupBookings(getOwnerBookings(user.id));
+  const venues = await getOwnerVenues(user.id);
+  const groups = groupBookings(await getOwnerBookings(user.id));
   const requests = groups.filter((group) => group.status === "pending");
   const confirmed = groups.filter((group) => group.status === "confirmed");
   const revenue = confirmed.reduce((total, group) => total + group.total, 0);
@@ -70,12 +70,13 @@ export default async function OwnerPage({ searchParams }: Props) {
     0,
   );
   const live = venues.filter((venue) => venue.status === "approved").length;
-  const notices = listNotifications(getDb(), user.id);
-  const unread = unreadNotificationCount(getDb(), user.id);
-  const whatsappPhone = getWhatsappPhone(getDb(), user.id);
-  const payouts = listPayouts(getDb(), user.id);
-  const payoutTotals = payoutSummary(getDb(), user.id);
-  const payoutAccount = getPayoutAccount(getDb(), user.id);
+  const db = await getDb();
+  const notices = await listNotifications(db, user.id);
+  const unread = await unreadNotificationCount(db, user.id);
+  const whatsappPhone = await getWhatsappPhone(db, user.id);
+  const payouts = await listPayouts(db, user.id);
+  const payoutTotals = await payoutSummary(db, user.id);
+  const payoutAccount = await getPayoutAccount(db, user.id);
   const payoutsByBooking = new Map(payouts.map((payout) => [payout.booking_id, payout]));
 
   return (

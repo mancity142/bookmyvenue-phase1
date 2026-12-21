@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import {
   createRazorpayxPayout,
   razorpayxCredentials,
@@ -40,44 +40,46 @@ export type Payout = {
 };
 
 /** Queues the venue's share exactly once per booking. */
-export function queuePayout(
-  db: Database.Database,
+export async function queuePayout(
+  db: Db,
   bookingId: number,
   ownerId: number,
   amount: number,
-): void {
+): Promise<void> {
   if (!Number.isFinite(amount) || amount <= 0) return;
-  db.prepare(
-    `INSERT INTO payouts (booking_id, owner_id, amount)
-     VALUES (?, ?, ?)
-     ON CONFLICT (booking_id) DO NOTHING`,
-  ).run(bookingId, ownerId, Math.round(amount));
+  await db
+    .prepare(
+      `INSERT INTO payouts (booking_id, owner_id, amount)
+       VALUES (?, ?, ?)
+       ON CONFLICT (booking_id) DO NOTHING`,
+    )
+    .run(bookingId, ownerId, Math.round(amount));
 }
 
 /** A refunded deposit takes its pending payout back out of the queue. */
-export function cancelPendingPayout(db: Database.Database, bookingId: number): void {
-  db.prepare(
-    "UPDATE payouts SET status = 'cancelled' WHERE booking_id = ? AND status = 'pending'",
-  ).run(bookingId);
+export async function cancelPendingPayout(db: Db, bookingId: number): Promise<void> {
+  await db
+    .prepare("UPDATE payouts SET status = 'cancelled' WHERE booking_id = ? AND status = 'pending'")
+    .run(bookingId);
 }
 
-export function listPayouts(db: Database.Database, ownerId: number): Payout[] {
+export async function listPayouts(db: Db, ownerId: number): Promise<Payout[]> {
   return db
     .prepare("SELECT * FROM payouts WHERE owner_id = ? ORDER BY id DESC")
-    .all(ownerId) as Payout[];
+    .all<Payout>(ownerId);
 }
 
-export function payoutSummary(
-  db: Database.Database,
+export async function payoutSummary(
+  db: Db,
   ownerId: number,
-): { pending: number; paid: number } {
-  const rows = db
+): Promise<{ pending: number; paid: number }> {
+  const rows = await db
     .prepare(
       `SELECT status, COALESCE(SUM(amount), 0) AS total
        FROM payouts WHERE owner_id = ? AND status IN ('pending', 'paid')
        GROUP BY status`,
     )
-    .all(ownerId) as { status: PayoutStatus; total: number }[];
+    .all<{ status: PayoutStatus; total: number }>(ownerId);
 
   const totals = { pending: 0, paid: 0 };
   for (const row of rows) {
@@ -97,14 +99,14 @@ export type PayoutSettlement = { reference: string; duplicate: boolean };
  * generated so every paid row is still traceable. Marking the same payout twice is
  * a no-op that reports the first settlement, so a double-submitted form is safe.
  */
-export function settlePayout(
-  db: Database.Database,
+export async function settlePayout(
+  db: Db,
   payoutId: number,
   options: { reference?: string; paidBy?: number } = {},
-): { ok: true; value: PayoutSettlement } | { ok: false; message: string } {
-  const row = db
+): Promise<{ ok: true; value: PayoutSettlement } | { ok: false; message: string }> {
+  const row = await db
     .prepare("SELECT id, status, reference FROM payouts WHERE id = ?")
-    .get(payoutId) as { id: number; status: PayoutStatus; reference: string | null } | undefined;
+    .get<{ id: number; status: PayoutStatus; reference: string | null }>(payoutId);
 
   if (!row) return { ok: false, message: "That payout was not found." };
   if (row.status === "paid") {
@@ -118,7 +120,7 @@ export function settlePayout(
   const reference = typed || `manual_${randomUUID()}`;
 
   try {
-    const updated = db
+    const updated = await db
       .prepare(
         `UPDATE payouts SET status = 'paid', reference = ?, paid_at = datetime('now'), paid_by = ?
          WHERE id = ? AND status = 'pending'`,
@@ -127,16 +129,20 @@ export function settlePayout(
 
     if (updated.changes === 0) {
       // Another administrator settled it between the read and the write.
-      const latest = db
+      const latest = await db
         .prepare("SELECT status, reference FROM payouts WHERE id = ?")
-        .get(payoutId) as { status: PayoutStatus; reference: string | null } | undefined;
+        .get<{ status: PayoutStatus; reference: string | null }>(payoutId);
       if (latest?.status === "paid") {
         return { ok: true, value: { reference: latest.reference ?? reference, duplicate: true } };
       }
       return { ok: false, message: "That payout could not be settled. Reload the page and try again." };
     }
   } catch (error) {
-    if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) {
+    if (
+      (error as { code?: string }).code === "23505" ||
+      (error instanceof Error &&
+        error.message.includes("duplicate key value violates unique constraint"))
+    ) {
       return { ok: false, message: "That transfer reference is already recorded on another payout." };
     }
     throw error;
@@ -231,24 +237,24 @@ export function validatePayoutAccount(input: PayoutAccountInput): PayoutResult<V
   };
 }
 
-export function getPayoutAccount(db: Database.Database, ownerId: number): PayoutAccount | null {
-  const row = db
+export async function getPayoutAccount(db: Db, ownerId: number): Promise<PayoutAccount | null> {
+  const row = await db
     .prepare("SELECT * FROM payout_accounts WHERE user_id = ?")
-    .get(ownerId) as PayoutAccount | undefined;
+    .get<PayoutAccount>(ownerId);
   return row ?? null;
 }
 
 /** Saves one payout account per owner; an invalid value leaves the saved one alone. */
-export function savePayoutAccount(
-  db: Database.Database,
+export async function savePayoutAccount(
+  db: Db,
   ownerId: number,
   input: PayoutAccountInput,
-): PayoutResult<PayoutAccount> {
+): Promise<PayoutResult<PayoutAccount>> {
   const parsed = validatePayoutAccount(input);
   if (!parsed.ok) return parsed;
   const details = parsed.value;
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO payout_accounts (user_id, method, holder_name, phone, account_number, ifsc, upi_id, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
      ON CONFLICT (user_id) DO UPDATE SET method = excluded.method,
@@ -265,7 +271,7 @@ export function savePayoutAccount(
     details.upi_id,
   );
 
-  return { ok: true, value: getPayoutAccount(db, ownerId) as PayoutAccount };
+  return { ok: true, value: (await getPayoutAccount(db, ownerId)) as PayoutAccount };
 }
 
 /* ----------------------------------------------------- provider transfers */
@@ -281,7 +287,7 @@ export type PayoutTransferSummary = { due: number; sent: number; failed: number;
 
 type DuePayout = { id: number; owner_id: number; amount: number };
 
-function duePayoutRows(db: Database.Database, today: string): DuePayout[] {
+async function duePayoutRows(db: Db, today: string): Promise<DuePayout[]> {
   return db
     .prepare(
       `SELECT p.id, p.owner_id, p.amount FROM payouts p
@@ -289,7 +295,7 @@ function duePayoutRows(db: Database.Database, today: string): DuePayout[] {
        WHERE p.status = 'pending' AND b.status = 'confirmed' AND b.date < ?
        ORDER BY p.id ASC`,
     )
-    .all(today) as DuePayout[];
+    .all<DuePayout>(today);
 }
 
 /**
@@ -300,16 +306,16 @@ function duePayoutRows(db: Database.Database, today: string): DuePayout[] {
  * again, so a retry cannot pay twice.
  */
 export async function transferDuePayouts(
-  db: Database.Database,
+  db: Db,
   options: { today?: string; env?: PayoutEnv; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<PayoutTransferSummary> {
   const today = options.today ?? new Date().toISOString().slice(0, 10);
   const env = options.env ?? process.env;
   const provider = payoutProviderName(env);
-  const due = duePayoutRows(db, today);
+  const due = await duePayoutRows(db, today);
 
   if (provider === "demo") {
-    const sweep = settleDuePayouts(db, { today, provider: "demo" });
+    const sweep = await settleDuePayouts(db, { today, provider: "demo" });
     return { due: sweep.due, sent: sweep.settled, failed: 0, skipped: 0 };
   }
   if (provider !== RAZORPAYX_PROVIDER) {
@@ -335,18 +341,18 @@ export async function transferDuePayouts(
   let failed = 0;
   let skipped = 0;
   for (const payout of due) {
-    const account = getPayoutAccount(db, payout.owner_id);
+    const account = await getPayoutAccount(db, payout.owner_id);
     if (!account) {
-      recordError.run("The owner has not saved payout details.", payout.id);
+      await recordError.run("The owner has not saved payout details.", payout.id);
       failed += 1;
       continue;
     }
 
-    const owner = db
+    const owner = await db
       .prepare("SELECT name, email FROM users WHERE id = ?")
-      .get(payout.owner_id) as { name: string; email: string } | undefined;
+      .get<{ name: string; email: string }>(payout.owner_id);
     if (!owner) {
-      recordError.run("The owner account was not found.", payout.id);
+      await recordError.run("The owner account was not found.", payout.id);
       failed += 1;
       continue;
     }
@@ -362,12 +368,12 @@ export async function transferDuePayouts(
     });
 
     if (!result.ok) {
-      recordError.run(result.message.slice(0, 300), payout.id);
+      await recordError.run(result.message.slice(0, 300), payout.id);
       failed += 1;
       continue;
     }
 
-    if (markPaid.run(result.value.id, payout.id).changes > 0) sent += 1;
+    if ((await markPaid.run(result.value.id, payout.id)).changes > 0) sent += 1;
     else skipped += 1;
   }
 
@@ -422,21 +428,21 @@ const PAYOUT_MATCH_SELECT = `
  * pending row with no reference; a row owned by a newer transfer is left alone, so a
  * late event for an old transfer cannot reopen it.
  */
-function findPayoutForTransfer(
-  db: Database.Database,
+async function findPayoutForTransfer(
+  db: Db,
   transferId: string,
   referenceId: string | null | undefined,
-): PayoutMatch | null {
-  const byReference = db
+): Promise<PayoutMatch | null> {
+  const byReference = await db
     .prepare(`${PAYOUT_MATCH_SELECT} WHERE p.reference = ?`)
-    .get(transferId) as PayoutMatch | undefined;
+    .get<PayoutMatch>(transferId);
   if (byReference) return byReference;
 
   const match = /^bmv-payout-(\d+)$/.exec(referenceId ?? "");
   if (!match) return null;
-  const byId = db
+  const byId = await db
     .prepare(`${PAYOUT_MATCH_SELECT} WHERE p.id = ?`)
-    .get(Number(match[1])) as PayoutMatch | undefined;
+    .get<PayoutMatch>(Number(match[1]));
   if (!byId || byId.reference !== null) return null;
   return byId;
 }
@@ -466,15 +472,17 @@ function payoutFailureMessage(type: string, reason: string | null | undefined): 
  *
  * The delivery is appended to `payout_events` with its outcome.
  */
-export function applyPayoutWebhook(
-  db: Database.Database,
+export async function applyPayoutWebhook(
+  db: Db,
   event: PayoutTransferEvent,
-): PayoutWebhookResult {
+): Promise<PayoutWebhookResult> {
   const transferId = event.transferId.trim();
-  const record = (payoutId: number | null, outcome: PayoutWebhookOutcome) => {
-    db.prepare(
-      "INSERT INTO payout_events (transfer_id, event, payout_id, outcome) VALUES (?, ?, ?, ?)",
-    ).run(transferId, event.type, payoutId, outcome);
+  const record = async (payoutId: number | null, outcome: PayoutWebhookOutcome) => {
+    await db
+      .prepare(
+        "INSERT INTO payout_events (transfer_id, event, payout_id, outcome) VALUES (?, ?, ?, ?)",
+      )
+      .run(transferId, event.type, payoutId, outcome);
   };
   const ignored = (payoutId: number | null = null, duplicate = false): PayoutWebhookResult => ({
     handled: false,
@@ -485,26 +493,28 @@ export function applyPayoutWebhook(
 
   if (!transferId || !PAYOUT_HANDLED_EVENTS.includes(event.type)) return ignored();
 
-  const match = findPayoutForTransfer(db, transferId, event.referenceId);
+  const match = await findPayoutForTransfer(db, transferId, event.referenceId);
   if (!match) {
-    record(null, "ignored");
+    await record(null, "ignored");
     return ignored();
   }
 
   if (event.type === PAYOUT_PROCESSED_EVENT) {
     if (match.status === "paid") {
-      record(match.id, "paid");
+      await record(match.id, "paid");
       return { handled: true, duplicate: true, outcome: "paid", payoutId: match.id };
     }
     if (match.status === "pending") {
-      db.prepare(
-        `UPDATE payouts SET status = 'paid', reference = ?, paid_at = datetime('now'), last_error = NULL
-         WHERE id = ? AND status = 'pending'`,
-      ).run(transferId, match.id);
-      record(match.id, "paid");
+      await db
+        .prepare(
+          `UPDATE payouts SET status = 'paid', reference = ?, paid_at = datetime('now'), last_error = NULL
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(transferId, match.id);
+      await record(match.id, "paid");
       return { handled: true, duplicate: false, outcome: "paid", payoutId: match.id };
     }
-    record(match.id, "ignored");
+    await record(match.id, "ignored");
     return ignored(match.id);
   }
 
@@ -512,15 +522,14 @@ export function applyPayoutWebhook(
   const base = payoutFailureMessage(event.type, event.reason);
   if (match.status === "pending") {
     // Already owed again; keep the row pending and refresh the reason.
-    db.prepare("UPDATE payouts SET last_error = ? WHERE id = ? AND status = 'pending'").run(
-      base.slice(0, 300),
-      match.id,
-    );
-    record(match.id, "ignored");
+    await db
+      .prepare("UPDATE payouts SET last_error = ? WHERE id = ? AND status = 'pending'")
+      .run(base.slice(0, 300), match.id);
+    await record(match.id, "ignored");
     return ignored(match.id, true);
   }
   if (match.status !== "paid") {
-    record(match.id, "ignored");
+    await record(match.id, "ignored");
     return ignored(match.id);
   }
 
@@ -530,19 +539,23 @@ export function applyPayoutWebhook(
     ["cancelled", "declined", "expired"].includes(match.booking_status);
 
   if (refunded) {
-    db.prepare(
-      `UPDATE payouts SET status = 'cancelled', paid_at = NULL, reference = NULL, last_error = ?
-       WHERE id = ? AND status = 'paid'`,
-    ).run(`${base}. The guest deposit was refunded, so the payout is cancelled.`.slice(0, 300), match.id);
-    record(match.id, "cancelled");
+    await db
+      .prepare(
+        `UPDATE payouts SET status = 'cancelled', paid_at = NULL, reference = NULL, last_error = ?
+         WHERE id = ? AND status = 'paid'`,
+      )
+      .run(`${base}. The guest deposit was refunded, so the payout is cancelled.`.slice(0, 300), match.id);
+    await record(match.id, "cancelled");
     return { handled: true, duplicate: false, outcome: "cancelled", payoutId: match.id };
   }
 
-  db.prepare(
-    `UPDATE payouts SET status = 'pending', paid_at = NULL, reference = NULL, last_error = ?
-     WHERE id = ? AND status = 'paid'`,
-  ).run(base.slice(0, 300), match.id);
-  record(match.id, "reopened");
+  await db
+    .prepare(
+      `UPDATE payouts SET status = 'pending', paid_at = NULL, reference = NULL, last_error = ?
+       WHERE id = ? AND status = 'paid'`,
+    )
+    .run(base.slice(0, 300), match.id);
+  await record(match.id, "reopened");
   return { handled: true, duplicate: false, outcome: "reopened", payoutId: match.id };
 }
 
@@ -553,20 +566,20 @@ export type PayoutSweep = { due: number; settled: number };
  * is allowed to move money locally; any other provider reports what is due so an
  * operator settles it through the PSP's transfer API.
  */
-export function settleDuePayouts(
-  db: Database.Database,
+export async function settleDuePayouts(
+  db: Db,
   options: { today?: string; provider?: string } = {},
-): PayoutSweep {
+): Promise<PayoutSweep> {
   const today = options.today ?? new Date().toISOString().slice(0, 10);
   const provider = options.provider?.trim() || process.env.PAYMENT_PROVIDER?.trim() || "demo";
 
-  const due = db
+  const due = await db
     .prepare(
       `SELECT p.id FROM payouts p
        JOIN bookings b ON b.id = p.booking_id
        WHERE p.status = 'pending' AND b.status = 'confirmed' AND b.date < ?`,
     )
-    .all(today) as { id: number }[];
+    .all<{ id: number }>(today);
 
   if (provider !== "demo") return { due: due.length, settled: 0 };
 
@@ -575,10 +588,14 @@ export function settleDuePayouts(
      WHERE id = ? AND status = 'pending'`,
   );
 
-  const settled = db.transaction(
-    () =>
-      due.filter((row) => update.run(`demo_payout_${randomUUID()}`, row.id).changes > 0).length,
-  )();
+  const settled = await db.transaction(async () => {
+    let count = 0;
+    for (const row of due) {
+      const result = await update.run(`demo_payout_${randomUUID()}`, row.id);
+      if (result.changes > 0) count += 1;
+    }
+    return count;
+  });
 
   return { due: due.length, settled };
 }

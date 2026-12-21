@@ -64,7 +64,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Body must be JSON." }, { status: 400 });
     }
 
-    const result = applyRazorpayWebhook(getDb(), razorpayPayload);
+    const result = await applyRazorpayWebhook(await getDb(), razorpayPayload);
     if (!result.ok) {
       const status = result.message === "That payment was not found." ? 404 : 400;
       return NextResponse.json({ error: result.message }, { status });
@@ -95,7 +95,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Body must be JSON." }, { status: 400 });
     }
 
-    const result = applyStripeWebhook(getDb(), stripePayload);
+    const result = await applyStripeWebhook(await getDb(), stripePayload);
     if (!result.ok) {
       const status = result.message === "That payment was not found." ? 404 : 400;
       return NextResponse.json({ error: result.message }, { status });
@@ -132,7 +132,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: `Unknown event type: ${payload.type}` }, { status: 400 });
   }
 
-  const result = handleWebhookEvent(getDb(), {
+  const result = await handleWebhookEvent(await getDb(), {
     type: payload.type as WebhookEvent["type"],
     reference: payload.reference,
   });

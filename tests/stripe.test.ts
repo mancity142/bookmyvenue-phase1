@@ -64,18 +64,18 @@ async function stripeGroup(fixture: Fixture, slots: string[] = ["evening"]) {
   });
   if (!created.ok) throw new Error(`fixture booking was rejected: ${created.message}`);
 
-  fixture.db
+  await fixture.db
     .prepare("UPDATE bookings SET status = 'confirmed' WHERE group_id = ?")
     .run(created.value.groupId);
   for (const bookingId of created.value.bookingIds) {
-    openDepositOnConfirmation(fixture.db, bookingId, 42000, { provider: "stripe" });
+    await openDepositOnConfirmation(fixture.db, bookingId, 42000, { provider: "stripe" });
   }
 
   return created.value;
 }
 
-function groupPayments(fixture: Fixture, groupId: string) {
-  return fixture.db
+async function groupPayments(fixture: Fixture, groupId: string) {
+  return await fixture.db
     .prepare(
       `SELECT p.reference, p.status, p.provider_payment_id, p.provider_order_id
        FROM payments p JOIN bookings b ON b.id = p.booking_id
@@ -196,7 +196,7 @@ describe("stripe checkout sessions", () => {
     if (!result.ok) assert.match(result.message, /unexpected checkout response/);
   });
 
-  it("builds return links from APP_URL or the request headers", () => {
+  it("builds return links from APP_URL or the request headers", async () => {
     const headers = new Headers({ host: "127.0.0.1:3000" });
     assert.equal(siteBaseUrl(headers, {}), "http://127.0.0.1:3000");
     assert.equal(siteBaseUrl(headers, { APP_URL: "https://bmv.example/" }), "https://bmv.example");
@@ -213,7 +213,7 @@ describe("stripe checkout sessions", () => {
 
 describe("stripe checkout sessions per group", () => {
   it("creates the session once and reuses it on the next open", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await stripeGroup(fixture, ["morning", "evening"]);
       const { calls, fetchImpl } = stubFetch((call) => ({
@@ -236,7 +236,7 @@ describe("stripe checkout sessions per group", () => {
 
       const postBody = new URLSearchParams(String(calls[0].init.body));
       assert.equal(postBody.get("line_items[0][price_data][unit_amount]"), "2100000");
-      const reference = groupPayments(fixture, group.groupId)[0].reference;
+      const reference = (await groupPayments(fixture, group.groupId))[0].reference;
       assert.equal(postBody.get("success_url"), `${BASE_URL}/checkout/${reference}`);
 
       const second = await ensureStripeSession(fixture.db, {
@@ -255,12 +255,12 @@ describe("stripe checkout sessions per group", () => {
       assert.equal(calls[1].url, `https://api.stripe.com/v1/checkout/sessions/${SESSION_ID}`);
       assert.equal(calls.filter((call) => call.init.method === "POST").length, 1);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("opens a fresh session when the stored one has expired", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await stripeGroup(fixture);
       let created = 0;
@@ -300,15 +300,15 @@ describe("stripe checkout sessions per group", () => {
       assert.equal(second.value.url, "https://checkout.stripe.com/new");
       assert.equal(calls.filter((call) => call.init.method === "POST").length, 2);
 
-      const stored = groupPayments(fixture, group.groupId)[0];
+      const stored = (await groupPayments(fixture, group.groupId))[0];
       assert.equal(stored.provider_order_id, "cs_test_NEW");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("refuses to open a new session on a completed checkout", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await stripeGroup(fixture);
       const { fetchImpl } = stubFetch((call) =>
@@ -334,12 +334,12 @@ describe("stripe checkout sessions per group", () => {
       assert.equal(second.ok, false);
       if (!second.ok) assert.match(second.message, /already completed this checkout/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("exposes the session id on the group checkout and keeps the local page", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await stripeGroup(fixture);
       const { fetchImpl } = stubFetch(() => ({ body: sessionBody() }));
@@ -351,7 +351,7 @@ describe("stripe checkout sessions per group", () => {
       });
       assert.equal(session.ok, true);
 
-      const checkout = createDepositCheckout(fixture.db, {
+      const checkout = await createDepositCheckout(fixture.db, {
         groupId: group.groupId,
         renterId: fixture.riya,
         env: ENV,
@@ -365,19 +365,19 @@ describe("stripe checkout sessions per group", () => {
       assert.equal(checkout.value.orderId, null);
       assert.equal(checkout.value.keyId, null);
 
-      const view = getCheckoutView(fixture.db, checkout.value.reference, ENV);
+      const view = await getCheckoutView(fixture.db, checkout.value.reference, ENV);
       assert.equal(view?.sessionId, SESSION_ID);
 
-      const paid = payDeposit(fixture.db, checkout.value.reference, fixture.riya);
+      const paid = await payDeposit(fixture.db, checkout.value.reference, fixture.riya);
       assert.equal(paid.ok, false);
       if (!paid.ok) assert.match(paid.message, /stripe/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("refuses a group that is not on the stripe provider", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const created = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
@@ -389,10 +389,10 @@ describe("stripe checkout sessions per group", () => {
       });
       assert.equal(created.ok, true);
       if (!created.ok) return;
-      fixture.db
+      await fixture.db
         .prepare("UPDATE bookings SET status = 'confirmed' WHERE group_id = ?")
         .run(created.value.groupId);
-      createDepositCheckout(fixture.db, {
+      await createDepositCheckout(fixture.db, {
         groupId: created.value.groupId,
         renterId: fixture.riya,
       });
@@ -405,12 +405,12 @@ describe("stripe checkout sessions per group", () => {
       assert.equal(result.ok, false);
       if (!result.ok) assert.equal(result.message, "This deposit is not collected by Stripe.");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("keeps the demo provider working as the default fallback", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const created = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
@@ -422,11 +422,11 @@ describe("stripe checkout sessions per group", () => {
       });
       assert.equal(created.ok, true);
       if (!created.ok) return;
-      fixture.db
+      await fixture.db
         .prepare("UPDATE bookings SET status = 'confirmed' WHERE group_id = ?")
         .run(created.value.groupId);
 
-      const checkout = createDepositCheckout(fixture.db, {
+      const checkout = await createDepositCheckout(fixture.db, {
         groupId: created.value.groupId,
         renterId: fixture.riya,
         env: {},
@@ -437,10 +437,10 @@ describe("stripe checkout sessions per group", () => {
       assert.equal(checkout.value.sessionId, null);
       assert.equal(checkout.value.url, `/checkout/${checkout.value.reference}`);
 
-      const paid = payDeposit(fixture.db, checkout.value.reference, fixture.riya);
+      const paid = await payDeposit(fixture.db, checkout.value.reference, fixture.riya);
       assert.equal(paid.ok, true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
@@ -454,7 +454,7 @@ describe("stripe webhook signatures", () => {
     return `t=${timestamp},v1=${digest}`;
   }
 
-  it("accepts the HMAC-SHA256 of timestamp.body within the tolerance", () => {
+  it("accepts the HMAC-SHA256 of timestamp.body within the tolerance", async () => {
     const header = sign(NOW / 1000);
     assert.equal(verifyStripeSignature(body, header, ENV.STRIPE_WEBHOOK_SECRET, { now: NOW }), true);
     const [timestampPart, signaturePart] = header.split(",");
@@ -469,13 +469,13 @@ describe("stripe webhook signatures", () => {
     );
   });
 
-  it("accepts when any one of several v1 signatures matches", () => {
+  it("accepts when any one of several v1 signatures matches", async () => {
     const valid = sign(NOW / 1000).split(",")[1];
     const header = `t=${NOW / 1000},v1=deadbeef,${valid}`;
     assert.equal(verifyStripeSignature(body, header, ENV.STRIPE_WEBHOOK_SECRET, { now: NOW }), true);
   });
 
-  it("rejects a missing, malformed or wrong-secret signature", () => {
+  it("rejects a missing, malformed or wrong-secret signature", async () => {
     const header = sign(NOW / 1000);
     assert.equal(verifyStripeSignature(body, null, ENV.STRIPE_WEBHOOK_SECRET, { now: NOW }), false);
     assert.equal(verifyStripeSignature(body, "deadbeef", ENV.STRIPE_WEBHOOK_SECRET, { now: NOW }), false);
@@ -493,7 +493,7 @@ describe("stripe webhook signatures", () => {
     );
   });
 
-  it("rejects a tampered body and a timestamp outside the tolerance", () => {
+  it("rejects a tampered body and a timestamp outside the tolerance", async () => {
     const header = sign(NOW / 1000);
     assert.equal(
       verifyStripeSignature(`${body} `, header, ENV.STRIPE_WEBHOOK_SECRET, { now: NOW }),
@@ -548,19 +548,19 @@ describe("stripe webhook handling", () => {
   }
 
   it("captures every deposit row on checkout.session.completed and is idempotent", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await groupWithSession(fixture, ["morning", "evening"]);
       const payload = paidSession({ amount_total: 2100000 });
 
-      const first = applyStripeWebhook(fixture.db, payload);
+      const first = await applyStripeWebhook(fixture.db, payload);
       assert.equal(first.ok, true);
       if (first.ok) {
         assert.equal(first.value.handled, true);
         assert.equal(first.value.duplicate, false);
       }
 
-      const rows = groupPayments(fixture, group.groupId);
+      const rows = await groupPayments(fixture, group.groupId);
       assert.equal(rows.length, 2);
       assert.deepEqual(
         rows.map((row) => row.status),
@@ -571,16 +571,16 @@ describe("stripe webhook handling", () => {
         ["pi_ABC123", "pi_ABC123"],
       );
 
-      const payouts = listPayouts(fixture.db, fixture.maya);
+      const payouts = await listPayouts(fixture.db, fixture.maya);
       assert.equal(payouts.length, 2);
       assert.ok(payouts.every((payout) => payout.status === "pending"));
-      assert.deepEqual(payoutSummary(fixture.db, fixture.maya), { pending: 84000, paid: 0 });
+      assert.deepEqual(await payoutSummary(fixture.db, fixture.maya), { pending: 84000, paid: 0 });
 
-      const replay = applyStripeWebhook(fixture.db, payload);
+      const replay = await applyStripeWebhook(fixture.db, payload);
       assert.equal(replay.ok, true);
       if (replay.ok) assert.equal(replay.value.duplicate, true);
 
-      const events = fixture.db
+      const events = await fixture.db
         .prepare("SELECT type, duplicate FROM payment_events ORDER BY id")
         .all() as { type: string; duplicate: number }[];
       assert.equal(events.length, 4);
@@ -588,17 +588,17 @@ describe("stripe webhook handling", () => {
       assert.equal(events[0].duplicate, 0);
       assert.equal(events[2].duplicate, 1);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("matches the group by our reference when the session id is not stored", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await stripeGroup(fixture);
-      const reference = groupPayments(fixture, group.groupId)[0].reference;
+      const reference = (await groupPayments(fixture, group.groupId))[0].reference;
 
-      const result = applyStripeWebhook(fixture.db, {
+      const result = await applyStripeWebhook(fixture.db, {
         id: "evt_2",
         type: "checkout.session.completed",
         data: {
@@ -615,19 +615,19 @@ describe("stripe webhook handling", () => {
       assert.equal(result.ok, true);
       if (result.ok) assert.equal(result.value.handled, true);
 
-      const rows = groupPayments(fixture, group.groupId);
+      const rows = await groupPayments(fixture, group.groupId);
       assert.equal(rows[0].status, "paid");
       assert.equal(rows[0].provider_payment_id, "pi_OTHER_TAB");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("ignores a completed session that is not paid yet", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await groupWithSession(fixture);
-      const result = applyStripeWebhook(
+      const result = await applyStripeWebhook(
         fixture.db,
         paidSession({ payment_status: "unpaid", payment_intent: null }),
       );
@@ -636,39 +636,39 @@ describe("stripe webhook handling", () => {
         assert.equal(result.value.handled, false);
         assert.equal(result.value.duplicate, false);
       }
-      assert.equal(groupPayments(fixture, group.groupId)[0].status, "authorised");
+      assert.equal((await groupPayments(fixture, group.groupId))[0].status, "authorised");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("rejects a payment whose amount does not match the deposit due", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await groupWithSession(fixture);
-      const result = applyStripeWebhook(fixture.db, paidSession({ amount_total: 100 }));
+      const result = await applyStripeWebhook(fixture.db, paidSession({ amount_total: 100 }));
       assert.equal(result.ok, false);
       if (!result.ok) assert.match(result.message, /does not match the deposit due/);
-      assert.equal(groupPayments(fixture, group.groupId)[0].status, "authorised");
+      assert.equal((await groupPayments(fixture, group.groupId))[0].status, "authorised");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("rejects a payment that is not in INR", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await groupWithSession(fixture);
-      const result = applyStripeWebhook(fixture.db, paidSession({ currency: "usd" }));
+      const result = await applyStripeWebhook(fixture.db, paidSession({ currency: "usd" }));
       assert.equal(result.ok, false);
       if (!result.ok) assert.match(result.message, /not in INR/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("rejects a session spent on another provider's deposit", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const created = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
@@ -680,47 +680,47 @@ describe("stripe webhook handling", () => {
       });
       assert.equal(created.ok, true);
       if (!created.ok) return;
-      fixture.db
+      await fixture.db
         .prepare("UPDATE bookings SET status = 'confirmed' WHERE group_id = ?")
         .run(created.value.groupId);
-      const checkout = createDepositCheckout(fixture.db, {
+      const checkout = await createDepositCheckout(fixture.db, {
         groupId: created.value.groupId,
         renterId: fixture.riya,
       });
       assert.equal(checkout.ok, true);
       if (!checkout.ok) return;
 
-      const result = applyStripeWebhook(
+      const result = await applyStripeWebhook(
         fixture.db,
         paidSession({ id: "cs_test_MISSING", client_reference_id: checkout.value.reference }),
       );
       assert.equal(result.ok, false);
       if (!result.ok) assert.equal(result.message, "That payment was not opened with Stripe.");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("rejects an unknown session or reference", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      const result = applyStripeWebhook(
+      const result = await applyStripeWebhook(
         fixture.db,
         paidSession({ id: "cs_test_MISSING", client_reference_id: "stripe_missing" }),
       );
       assert.equal(result.ok, false);
       if (!result.ok) assert.equal(result.message, "That payment was not found.");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("refunds the group on charge.refunded and cancels the pending payout", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await groupWithSession(fixture, ["morning", "evening"]);
       assert.equal(
-        applyStripeWebhook(fixture.db, paidSession({ amount_total: 2100000, payment_intent: "pi_REFUNDME" })).ok,
+        (await applyStripeWebhook(fixture.db, paidSession({ amount_total: 2100000, payment_intent: "pi_REFUNDME" }))).ok,
         true,
       );
 
@@ -740,7 +740,7 @@ describe("stripe webhook handling", () => {
         },
       };
 
-      const first = applyStripeWebhook(fixture.db, refund);
+      const first = await applyStripeWebhook(fixture.db, refund);
       assert.equal(first.ok, true);
       if (first.ok) {
         assert.equal(first.value.handled, true);
@@ -748,30 +748,30 @@ describe("stripe webhook handling", () => {
       }
 
       assert.deepEqual(
-        groupPayments(fixture, group.groupId).map((row) => row.status),
+        (await groupPayments(fixture, group.groupId)).map((row) => row.status),
         ["refunded", "refunded"],
       );
-      assert.ok(listPayouts(fixture.db, fixture.maya).every((payout) => payout.status === "cancelled"));
+      assert.ok((await listPayouts(fixture.db, fixture.maya)).every((payout) => payout.status === "cancelled"));
 
-      const replay = applyStripeWebhook(fixture.db, refund);
+      const replay = await applyStripeWebhook(fixture.db, refund);
       assert.equal(replay.ok, true);
       if (replay.ok) assert.equal(replay.value.duplicate, true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("refunds a partial charge by metadata reference when the payment intent is absent", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await groupWithSession(fixture);
-      const reference = groupPayments(fixture, group.groupId)[0].reference;
+      const reference = (await groupPayments(fixture, group.groupId))[0].reference;
       assert.equal(
-        applyStripeWebhook(fixture.db, paidSession({ payment_intent: "pi_META" })).ok,
+        (await applyStripeWebhook(fixture.db, paidSession({ payment_intent: "pi_META" }))).ok,
         true,
       );
 
-      const result = applyStripeWebhook(fixture.db, {
+      const result = await applyStripeWebhook(fixture.db, {
         id: "evt_partial",
         type: "charge.refunded",
         data: {
@@ -788,22 +788,22 @@ describe("stripe webhook handling", () => {
       });
       assert.equal(result.ok, true);
       if (result.ok) assert.equal(result.value.handled, true);
-      assert.equal(groupPayments(fixture, group.groupId)[0].status, "refunded");
-      assert.ok(listPayouts(fixture.db, fixture.maya).every((payout) => payout.status === "cancelled"));
+      assert.equal((await groupPayments(fixture, group.groupId))[0].status, "refunded");
+      assert.ok((await listPayouts(fixture.db, fixture.maya)).every((payout) => payout.status === "cancelled"));
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("does not refund when the charge is not refunded", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await groupWithSession(fixture);
       assert.equal(
-        applyStripeWebhook(fixture.db, paidSession({ payment_intent: "pi_NO_REFUND" })).ok,
+        (await applyStripeWebhook(fixture.db, paidSession({ payment_intent: "pi_NO_REFUND" }))).ok,
         true,
       );
-      const result = applyStripeWebhook(fixture.db, {
+      const result = await applyStripeWebhook(fixture.db, {
         id: "evt_no_refund",
         type: "charge.refunded",
         data: {
@@ -820,14 +820,14 @@ describe("stripe webhook handling", () => {
       assert.equal(result.ok, false);
       if (!result.ok) assert.match(result.message, /not refunded/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("acknowledges events this app does not handle", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      const result = applyStripeWebhook(fixture.db, {
+      const result = await applyStripeWebhook(fixture.db, {
         id: "evt_other",
         type: "payment_intent.created",
         data: { object: {} },
@@ -838,7 +838,7 @@ describe("stripe webhook handling", () => {
         assert.equal(result.value.duplicate, false);
       }
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });

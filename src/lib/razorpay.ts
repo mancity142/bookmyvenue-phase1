@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import {
   handleWebhookEvent,
   verifyWebhookSignature,
@@ -169,7 +169,7 @@ export type RazorpayCheckoutOrder = {
  * page or retrying the API never opens a second order.
  */
 export async function ensureRazorpayOrder(
-  db: Database.Database,
+  db: Db,
   input: {
     groupId: string;
     env?: PaymentEnv;
@@ -178,7 +178,7 @@ export async function ensureRazorpayOrder(
   },
 ): Promise<Result<RazorpayCheckoutOrder>> {
   const env = input.env ?? process.env;
-  const payments = db
+  const payments = await db
     .prepare(
       `SELECT p.id, p.booking_id, p.provider, p.reference, p.amount, p.status, p.provider_order_id
        FROM payments p
@@ -186,7 +186,7 @@ export async function ensureRazorpayOrder(
        WHERE b.group_id = ?
        ORDER BY p.id`,
     )
-    .all(input.groupId) as GroupPayment[];
+    .all<GroupPayment>(input.groupId);
 
   const first = payments[0];
   if (!first) return { ok: false, message: "Open the deposit checkout first." };
@@ -226,12 +226,14 @@ export async function ensureRazorpayOrder(
   if (!created.ok) return created;
 
   // Two tabs can open the checkout at once; keep whichever order was stored first.
-  db.prepare(
-    "UPDATE payments SET provider_order_id = ? WHERE id = ? AND provider_order_id IS NULL",
-  ).run(created.value.id, first.id);
-  const stored = db
+  await db
+    .prepare(
+      "UPDATE payments SET provider_order_id = ? WHERE id = ? AND provider_order_id IS NULL",
+    )
+    .run(created.value.id, first.id);
+  const stored = await db
     .prepare("SELECT provider_order_id FROM payments WHERE id = ?")
-    .get(first.id) as { provider_order_id: string | null } | undefined;
+    .get<{ provider_order_id: string | null }>(first.id);
 
   return {
     ok: true,
@@ -296,10 +298,10 @@ type PaymentRow = {
 };
 
 /** Every deposit row in the same booking group as the matched payment. */
-function groupRowsFor(db: Database.Database, match: PaymentRow): PaymentRow[] {
-  const booking = db
+async function groupRowsFor(db: Db, match: PaymentRow): Promise<PaymentRow[]> {
+  const booking = await db
     .prepare("SELECT group_id FROM bookings WHERE id = ?")
-    .get(match.booking_id) as { group_id: string } | undefined;
+    .get<{ group_id: string }>(match.booking_id);
   if (!booking) return [];
   return db
     .prepare(
@@ -309,50 +311,50 @@ function groupRowsFor(db: Database.Database, match: PaymentRow): PaymentRow[] {
        WHERE b.group_id = ?
        ORDER BY p.id`,
     )
-    .all(booking.group_id) as PaymentRow[];
+    .all<PaymentRow>(booking.group_id);
 }
 
-function findPaymentByOrder(db: Database.Database, orderId: string): PaymentRow | undefined {
+async function findPaymentByOrder(db: Db, orderId: string): Promise<PaymentRow | undefined> {
   return db
     .prepare(
       `SELECT id, booking_id, provider, reference, amount
        FROM payments WHERE provider_order_id = ?
        ORDER BY id LIMIT 1`,
     )
-    .get(orderId) as PaymentRow | undefined;
+    .get<PaymentRow>(orderId);
 }
 
-function findPaymentByReference(db: Database.Database, reference: string): PaymentRow | undefined {
+async function findPaymentByReference(db: Db, reference: string): Promise<PaymentRow | undefined> {
   return db
     .prepare(
       "SELECT id, booking_id, provider, reference, amount FROM payments WHERE reference = ?",
     )
-    .get(reference) as PaymentRow | undefined;
+    .get<PaymentRow>(reference);
 }
 
-function findPaymentByProviderPaymentId(
-  db: Database.Database,
+async function findPaymentByProviderPaymentId(
+  db: Db,
   providerPaymentId: string,
-): PaymentRow | undefined {
+): Promise<PaymentRow | undefined> {
   return db
     .prepare(
       `SELECT id, booking_id, provider, reference, amount
        FROM payments WHERE provider_payment_id = ?
        ORDER BY id LIMIT 1`,
     )
-    .get(providerPaymentId) as PaymentRow | undefined;
+    .get<PaymentRow>(providerPaymentId);
 }
 
-function settleRazorpayPayment(
-  db: Database.Database,
+async function settleRazorpayPayment(
+  db: Db,
   entity: RazorpayPaymentEntity,
-): Result<{ handled: boolean; duplicate: boolean }> {
+): Promise<Result<{ handled: boolean; duplicate: boolean }>> {
   const orderId = typeof entity.order_id === "string" && entity.order_id ? entity.order_id : null;
   const reference = notesReference(entity.notes);
 
   let match: PaymentRow | undefined;
-  if (orderId) match = findPaymentByOrder(db, orderId);
-  if (!match && reference) match = findPaymentByReference(db, reference);
+  if (orderId) match = await findPaymentByOrder(db, orderId);
+  if (!match && reference) match = await findPaymentByReference(db, reference);
   if (!match) return { ok: false, message: "That payment was not found." };
   if (match.provider !== RAZORPAY_PROVIDER) {
     return { ok: false, message: "That payment was not opened with Razorpay." };
@@ -365,7 +367,7 @@ function settleRazorpayPayment(
     return { ok: false, message: "The Razorpay payment is not in INR." };
   }
 
-  const rows = groupRowsFor(db, match);
+  const rows = await groupRowsFor(db, match);
   const expectedPaise = rows.reduce((sum, row) => sum + row.amount, 0) * 100;
   if (typeof entity.amount === "number" && entity.amount !== expectedPaise) {
     return { ok: false, message: "The amount paid does not match the deposit due." };
@@ -377,11 +379,13 @@ function settleRazorpayPayment(
   let duplicate = true;
   for (const row of rows) {
     if (providerPaymentId) {
-      db.prepare(
-        "UPDATE payments SET provider_payment_id = ? WHERE id = ? AND provider_payment_id IS NULL",
-      ).run(providerPaymentId, row.id);
+      await db
+        .prepare(
+          "UPDATE payments SET provider_payment_id = ? WHERE id = ? AND provider_payment_id IS NULL",
+        )
+        .run(providerPaymentId, row.id);
     }
-    const captured = handleWebhookEvent(db, {
+    const captured = await handleWebhookEvent(db, {
       type: "payment.succeeded",
       reference: row.reference,
     });
@@ -392,22 +396,22 @@ function settleRazorpayPayment(
   return { ok: true, value: { handled: true, duplicate } };
 }
 
-function refundRazorpayPayment(
-  db: Database.Database,
+async function refundRazorpayPayment(
+  db: Db,
   entity: RazorpayRefundEntity,
-): Result<{ handled: boolean; duplicate: boolean }> {
+): Promise<Result<{ handled: boolean; duplicate: boolean }>> {
   const providerPaymentId = typeof entity.payment_id === "string" ? entity.payment_id : "";
   const reference = notesReference(entity.notes);
 
   let match: PaymentRow | undefined;
-  if (providerPaymentId) match = findPaymentByProviderPaymentId(db, providerPaymentId);
-  if (!match && reference) match = findPaymentByReference(db, reference);
+  if (providerPaymentId) match = await findPaymentByProviderPaymentId(db, providerPaymentId);
+  if (!match && reference) match = await findPaymentByReference(db, reference);
   if (!match) return { ok: false, message: "That payment was not found." };
 
-  const rows = groupRowsFor(db, match);
+  const rows = await groupRowsFor(db, match);
   let duplicate = true;
   for (const row of rows) {
-    const refunded = handleWebhookEvent(db, {
+    const refunded = await handleWebhookEvent(db, {
       type: "payment.refunded",
       reference: row.reference,
     });
@@ -423,10 +427,10 @@ function refundRazorpayPayment(
  * Events this app does not act on return `handled: false` so the route can
  * acknowledge them with 200 and Razorpay stops retrying.
  */
-export function applyRazorpayWebhook(
-  db: Database.Database,
+export async function applyRazorpayWebhook(
+  db: Db,
   payload: RazorpayWebhookPayload,
-): Result<{ handled: boolean; duplicate: boolean }> {
+): Promise<Result<{ handled: boolean; duplicate: boolean }>> {
   const event = typeof payload.event === "string" ? payload.event : "";
   if (!event) return { ok: false, message: "The webhook event is missing." };
 

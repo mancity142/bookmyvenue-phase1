@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import { refundPayment } from "./payments";
 
 /**
@@ -26,7 +26,7 @@ export function holdWindowHours(env: Record<string, string | undefined> = proces
   return Number.isFinite(configured) && configured > 0 ? configured : HOLD_HOURS;
 }
 
-/** SQLite's `datetime()` format in UTC, so string comparisons stay chronological. */
+/** `YYYY-MM-DD HH:MM:SS` in UTC, so string comparisons stay chronological. */
 export function sqlTimestamp(date: Date): string {
   return date.toISOString().slice(0, 19).replace("T", " ");
 }
@@ -55,54 +55,58 @@ export type HoldSweep = {
  * never release or refund the same row twice. Safe to call on every booking attempt:
  * the lookup is covered by the `bookings_hold_expiry` partial index.
  */
-export function expireStaleHolds(
-  db: Database.Database,
+export async function expireStaleHolds(
+  db: Db,
   options: { now?: Date; limit?: number } = {},
-): HoldSweep {
+): Promise<HoldSweep> {
   const deadline = sqlTimestamp(options.now ?? new Date());
   const sweep: HoldSweep = { groups: 0, expired: 0, refunded: 0, bookingIds: [] };
 
-  const groups = db
+  const groups = await db
     .prepare(
-      `SELECT DISTINCT group_id FROM bookings
+      `SELECT group_id FROM bookings
        WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?
-       ORDER BY expires_at
+       GROUP BY group_id
+       ORDER BY MIN(expires_at)
        LIMIT ?`,
     )
-    .all(deadline, options.limit ?? SWEEP_GROUP_LIMIT) as { group_id: string }[];
+    .all<{ group_id: string }>(deadline, options.limit ?? SWEEP_GROUP_LIMIT);
 
   if (groups.length === 0) return sweep;
 
-  const staleRows = db.prepare(
-    `SELECT id FROM bookings
-     WHERE group_id = ? AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`,
-  );
-  const claim = db.prepare("UPDATE bookings SET status = 'expired' WHERE id = ? AND status = 'pending'");
-
-  db.transaction(() => {
+  await db.transaction(async () => {
     for (const group of groups) {
+      const staleRows = await db
+        .prepare(
+          `SELECT id FROM bookings
+           WHERE group_id = ? AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`,
+        )
+        .all<{ id: number }>(group.group_id, deadline);
       let released = 0;
-      for (const row of staleRows.all(group.group_id, deadline) as { id: number }[]) {
+      for (const row of staleRows) {
         // A concurrent sweep may have claimed this row between the select and here.
-        if (claim.run(row.id).changes === 0) continue;
-        if (refundDeposit(db, row.id)) sweep.refunded += 1;
+        const claim = await db
+          .prepare("UPDATE bookings SET status = 'expired' WHERE id = ? AND status = 'pending'")
+          .run(row.id);
+        if (claim.changes === 0) continue;
+        if (await refundDeposit(db, row.id)) sweep.refunded += 1;
         sweep.bookingIds.push(row.id);
         released += 1;
       }
       if (released > 0) sweep.groups += 1;
       sweep.expired += released;
     }
-  })();
+  });
 
   return sweep;
 }
 
 /** Refunds the deposit on an expired hold, if one was ever collected. */
-function refundDeposit(db: Database.Database, bookingId: number): boolean {
-  const collected = db
+async function refundDeposit(db: Db, bookingId: number): Promise<boolean> {
+  const collected = await db
     .prepare("SELECT 1 FROM payments WHERE booking_id = ? AND status <> 'refunded'")
     .get(bookingId);
   if (!collected) return false;
-  refundPayment(db, bookingId);
+  await refundPayment(db, bookingId);
   return true;
 }

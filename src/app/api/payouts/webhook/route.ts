@@ -48,7 +48,7 @@ export async function POST(request: Request) {
   const event = parseRazorpayxPayoutWebhook(payload);
   if (!event) return NextResponse.json({ received: true, ignored: true });
 
-  const result = applyPayoutWebhook(getDb(), event);
+  const result = await applyPayoutWebhook(await getDb(), event);
   if (!result.handled) return NextResponse.json({ received: true, ignored: true });
   return NextResponse.json({
     received: true,

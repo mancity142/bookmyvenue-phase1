@@ -5,66 +5,66 @@ import { canViewVenue } from "../src/lib/rules";
 import { createFixture } from "./support/fixture";
 
 describe("listing visibility", () => {
-  it("lists only approved venues in search", () => {
-    const fixture = createFixture();
+  it("lists only approved venues in search", async () => {
+    const fixture = await createFixture();
     try {
-      const venues = listVenues({}, fixture.db);
+      const venues = await listVenues({}, fixture.db);
       const slugs = venues.map((venue) => venue.slug);
       assert.deepEqual(slugs.sort(), ["test-banquet", "test-rooftop"]);
       assert.ok(!slugs.includes("test-pending-hall"));
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("hides a listing that was rejected", () => {
-    const fixture = createFixture();
+  it("hides a listing that was rejected", async () => {
+    const fixture = await createFixture();
     try {
-      fixture.db
+      await fixture.db
         .prepare("UPDATE venues SET status = 'rejected' WHERE id = ?")
         .run(fixture.rooftop);
-      const slugs = listVenues({}, fixture.db).map((venue) => venue.slug);
+      const slugs = (await listVenues({}, fixture.db)).map((venue) => venue.slug);
       assert.deepEqual(slugs, ["test-banquet"]);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("404s a pending listing for guests, other owners and signed-out visitors", () => {
-    const fixture = createFixture();
+  it("404s a pending listing for guests, other owners and signed-out visitors", async () => {
+    const fixture = await createFixture();
     try {
-      const pending = getVenueBySlug("test-pending-hall", fixture.db);
+      const pending = await getVenueBySlug("test-pending-hall", fixture.db);
       assert.ok(pending);
 
       assert.equal(canViewVenue(pending, null), false);
       assert.equal(canViewVenue(pending, { id: fixture.riya, role: "renter" }), false);
       assert.equal(canViewVenue(pending, { id: fixture.maya, role: "owner" }), false);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("lets the owning venue and moderators preview a pending listing", () => {
-    const fixture = createFixture();
+  it("lets the owning venue and moderators preview a pending listing", async () => {
+    const fixture = await createFixture();
     try {
-      const pending = getVenueBySlug("test-pending-hall", fixture.db);
+      const pending = await getVenueBySlug("test-pending-hall", fixture.db);
       assert.ok(pending);
 
       assert.equal(canViewVenue(pending, { id: fixture.dev, role: "owner" }), true);
       assert.equal(canViewVenue(pending, { id: fixture.admin, role: "admin" }), true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("keeps approved listings public", () => {
-    const fixture = createFixture();
+  it("keeps approved listings public", async () => {
+    const fixture = await createFixture();
     try {
-      const approved = getVenueBySlug("test-banquet", fixture.db);
+      const approved = await getVenueBySlug("test-banquet", fixture.db);
       assert.ok(approved);
       assert.equal(canViewVenue(approved, null), true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });

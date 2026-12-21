@@ -1,13 +1,18 @@
-import Database from "better-sqlite3";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import pg from "pg";
 import { hashPassword } from "./password";
 import { depositFor, payoutFor } from "./payments";
-import { backfillRequestNotifications } from "./notifications";
 
-const DATA_DIR = path.join(process.cwd(), "data");
-const DB_PATH = process.env.DATABASE_PATH ?? path.join(DATA_DIR, "bookmyvenue.db");
+// Counts, sums and averages come back as JavaScript numbers, as they did with SQLite.
+pg.types.setTypeParser(20, (value) => Number(value));
+pg.types.setTypeParser(21, (value) => Number(value));
+pg.types.setTypeParser(23, (value) => Number(value));
+pg.types.setTypeParser(700, (value) => Number(value));
+pg.types.setTypeParser(701, (value) => Number(value));
+pg.types.setTypeParser(1700, (value) => Number(value));
 
 export const SLOTS = [
   { id: "morning", label: "Morning", time: "9:00 – 13:00" },
@@ -53,28 +58,279 @@ export const AMENITIES = [
   "Outdoor seating",
 ] as const;
 
-declare global {
-  // eslint-disable-next-line no-var
-  var __bmvDb: Database.Database | undefined;
+/* ----------------------------------------------------------- database API */
+
+export type SqlParam = string | number | boolean | null | undefined | Date | Buffer;
+
+export type RunResult = {
+  /** Rows inserted, updated or deleted. */
+  changes: number;
+  /** `id` of the inserted row when the statement ended with `RETURNING id`, else 0. */
+  lastInsertRowid: number;
+};
+
+export type Statement = {
+  get<T = Record<string, unknown>>(...params: SqlParam[]): Promise<T | undefined>;
+  all<T = Record<string, unknown>>(...params: SqlParam[]): Promise<T[]>;
+  run(...params: SqlParam[]): Promise<RunResult>;
+};
+
+export type Db = {
+  prepare(sql: string): Statement;
+  exec(sql: string): Promise<void>;
+  /** Runs `fn` in one transaction (nested calls use savepoints). */
+  transaction<T>(fn: () => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+};
+
+const UTC_NOW = "to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')";
+
+/**
+ * Rewrites the small SQLite idioms this codebase uses into Postgres:
+ * `?` placeholders become `$1..$n` and `datetime('now')` becomes the same UTC
+ * text timestamp the rest of the code compares as strings.
+ */
+export function translateSql(sql: string): string {
+  let out = "";
+  let index = 0;
+  let inQuote = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'") {
+      if (inQuote && sql[i + 1] === "'") {
+        out += "''";
+        i += 1;
+        continue;
+      }
+      inQuote = !inQuote;
+      out += ch;
+      continue;
+    }
+    if (!inQuote && ch === "?") {
+      index += 1;
+      out += `$${index}`;
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/datetime\('now'\)/g, UTC_NOW);
 }
 
-export function applySchema(db: Database.Database) {
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
+function normaliseParams(params: SqlParam[]): unknown[] {
+  return params.map((value) => {
+    if (value === undefined) return null;
+    if (typeof value === "boolean") return value ? 1 : 0;
+    if (value instanceof Date) return value.toISOString();
+    return value;
+  });
+}
 
+type RawResult = { rows: Record<string, unknown>[]; changes: number };
+
+interface Driver {
+  query(sql: string, params: unknown[]): Promise<RawResult>;
+  exec(sql: string): Promise<void>;
+  transaction<T>(fn: () => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
+
+function makeDb(driver: Driver): Db {
+  return {
+    prepare(sql) {
+      const translated = translateSql(sql);
+      const returning = /\breturning\b/i.test(sql);
+      return {
+        async all<T>(...params: SqlParam[]) {
+          const result = await driver.query(translated, normaliseParams(params));
+          return result.rows as T[];
+        },
+        async get<T>(...params: SqlParam[]) {
+          const result = await driver.query(translated, normaliseParams(params));
+          return result.rows[0] as T | undefined;
+        },
+        async run(...params: SqlParam[]) {
+          const result = await driver.query(translated, normaliseParams(params));
+          return {
+            changes: returning ? result.rows.length : result.changes,
+            lastInsertRowid: returning ? Number(result.rows[0]?.id ?? 0) : 0,
+          };
+        },
+      };
+    },
+    async exec(sql) {
+      await driver.exec(translateSql(sql));
+    },
+    transaction<T>(fn: () => Promise<T>) {
+      return driver.transaction(fn);
+    },
+    close() {
+      return driver.close();
+    },
+  };
+}
+
+function usesSsl(url: string): boolean {
+  if (/sslmode=(disable|prefer)/i.test(url)) return false;
+  if (/sslmode=require/i.test(url)) return true;
+  try {
+    const host = new URL(url).hostname;
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1";
+  } catch {
+    return false;
+  }
+}
+
+/** Postgres driver used in production and against any `DATABASE_URL` (Neon, RDS, local). */
+class PgDriver implements Driver {
+  private readonly pool: pg.Pool;
+  private readonly clients = new AsyncLocalStorage<pg.PoolClient>();
+  private savepoints = 0;
+
+  constructor(url: string) {
+    this.pool = new pg.Pool({
+      connectionString: url,
+      ssl: usesSsl(url) ? { rejectUnauthorized: false } : undefined,
+      max: Number(process.env.DATABASE_POOL_SIZE) || 5,
+    });
+    this.pool.on("error", () => {});
+  }
+
+  async query(sql: string, params: unknown[]): Promise<RawResult> {
+    const client = this.clients.getStore();
+    const result = client
+      ? await client.query(sql, params)
+      : await this.pool.query(sql, params);
+    return { rows: result.rows as Record<string, unknown>[], changes: result.rowCount ?? 0 };
+  }
+
+  async exec(sql: string): Promise<void> {
+    await this.pool.query(sql);
+  }
+
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    const active = this.clients.getStore();
+    if (active) {
+      const name = `bmv_sp_${++this.savepoints}`;
+      await active.query(`SAVEPOINT ${name}`);
+      try {
+        const value = await fn();
+        await active.query(`RELEASE SAVEPOINT ${name}`);
+        return value;
+      } catch (error) {
+        await active.query(`ROLLBACK TO SAVEPOINT ${name}`);
+        throw error;
+      }
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const value = await this.clients.run(client, fn);
+      await client.query("COMMIT");
+      return value;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}
+
+type PGliteInstance = {
+  query(sql: string, params?: unknown[]): Promise<{
+    rows: Record<string, unknown>[];
+    affectedRows?: number;
+  }>;
+  exec(sql: string): Promise<unknown>;
+  close(): Promise<void>;
+};
+
+/**
+ * Embedded Postgres (PGlite) for local development and tests when no `DATABASE_URL`
+ * is set. It speaks the same SQL as the server driver, so the two cannot drift.
+ */
+class PgliteDriver implements Driver {
+  private depth = 0;
+  private savepoints = 0;
+
+  constructor(
+    private readonly pglite: PGliteInstance,
+    private readonly onClose?: () => void,
+  ) {}
+
+  async query(sql: string, params: unknown[]): Promise<RawResult> {
+    const result = await this.pglite.query(sql, params);
+    return { rows: result.rows ?? [], changes: result.affectedRows ?? 0 };
+  }
+
+  async exec(sql: string): Promise<void> {
+    await this.pglite.exec(sql);
+  }
+
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.depth > 0) {
+      const name = `bmv_sp_${++this.savepoints}`;
+      await this.pglite.query(`SAVEPOINT ${name}`);
+      this.depth += 1;
+      try {
+        const value = await fn();
+        await this.pglite.query(`RELEASE SAVEPOINT ${name}`);
+        return value;
+      } catch (error) {
+        await this.pglite.query(`ROLLBACK TO SAVEPOINT ${name}`);
+        throw error;
+      } finally {
+        this.depth -= 1;
+      }
+    }
+
+    await this.pglite.query("BEGIN");
+    this.depth += 1;
+    try {
+      const value = await fn();
+      await this.pglite.query("COMMIT");
+      return value;
+    } catch (error) {
+      await this.pglite.query("ROLLBACK");
+      throw error;
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.onClose) this.onClose();
+    else await this.pglite.close();
+  }
+}
+
+/* ------------------------------------------------------------------ schema */
+
+/**
+ * Creates every table and index the app needs. Safe to run on every start:
+ * each statement is `IF NOT EXISTS`, so it doubles as the migration step.
+ */
+export async function applySchema(db: Db) {
+  await db.exec(`
     CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
       name TEXT NOT NULL,
-      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      email TEXT NOT NULL,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('renter', 'owner', 'admin')),
       whatsapp_phone TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower ON users (lower(email));
+
     CREATE TABLE IF NOT EXISTS venues (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
       owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       slug TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL,
@@ -88,19 +344,37 @@ export function applySchema(db: Database.Database) {
       amenities TEXT NOT NULL DEFAULT '[]',
       image TEXT NOT NULL,
       open_weekdays TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6',
-      latitude REAL,
-      longitude REAL,
+      latitude DOUBLE PRECISION,
+      longitude DOUBLE PRECISION,
       status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'approved', 'rejected')),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    ${bookingsTableSql()}
+    CREATE TABLE IF NOT EXISTS bookings (
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+      venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
+      renter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      slot TEXT NOT NULL,
+      guests INTEGER NOT NULL,
+      total INTEGER NOT NULL,
+      -- Rows created by one request (one or more slots on the same date) share a group.
+      group_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'confirmed', 'declined', 'cancelled', 'expired')),
+      payment_status TEXT NOT NULL DEFAULT 'unpaid'
+        CHECK (payment_status IN ('unpaid', 'authorised', 'paid', 'refunded')),
+      note TEXT NOT NULL DEFAULT '',
+      -- A pending request holds its slot only until this UTC timestamp.
+      expires_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
 
     -- One deposit per booking. reference is the provider's handle for the charge and the
     -- idempotency key for webhook deliveries.
     CREATE TABLE IF NOT EXISTS payments (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
       booking_id INTEGER NOT NULL UNIQUE REFERENCES bookings(id) ON DELETE CASCADE,
       provider TEXT NOT NULL,
       reference TEXT NOT NULL UNIQUE,
@@ -110,15 +384,21 @@ export function applySchema(db: Database.Database) {
         CHECK (status IN ('authorised', 'paid', 'refunded', 'failed')),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-      paid_at TEXT
+      paid_at TEXT,
+      provider_order_id TEXT,
+      provider_payment_id TEXT
     );
 
     CREATE INDEX IF NOT EXISTS payments_booking ON payments (booking_id);
+    CREATE INDEX IF NOT EXISTS payments_provider_order
+      ON payments (provider_order_id) WHERE provider_order_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS payments_provider_payment
+      ON payments (provider_payment_id) WHERE provider_payment_id IS NOT NULL;
 
     -- What the platform owes each venue once a deposit is collected. One row per
     -- booking; a refund cancels the pending row.
     CREATE TABLE IF NOT EXISTS payouts (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
       booking_id INTEGER NOT NULL UNIQUE REFERENCES bookings(id) ON DELETE CASCADE,
       owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       amount INTEGER NOT NULL,
@@ -148,11 +428,9 @@ export function applySchema(db: Database.Database) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    -- Operator-controlled platform settings, such as the flat commission percentage.
-    -- Kept as key/value text so a new setting needs no migration.
     -- Append-only audit of verified payout status webhooks, including ignored ones.
     CREATE TABLE IF NOT EXISTS payout_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
       transfer_id TEXT NOT NULL,
       event TEXT NOT NULL,
       payout_id INTEGER,
@@ -162,6 +440,8 @@ export function applySchema(db: Database.Database) {
 
     CREATE INDEX IF NOT EXISTS payout_events_payout ON payout_events (payout_id, id);
 
+    -- Operator-controlled platform settings, such as the flat commission percentage.
+    -- Kept as key/value text so a new setting needs no migration.
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
@@ -170,7 +450,7 @@ export function applySchema(db: Database.Database) {
 
     -- Append-only audit of processed payment deliveries, including replays.
     CREATE TABLE IF NOT EXISTS payment_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
       reference TEXT NOT NULL,
       type TEXT NOT NULL,
       duplicate INTEGER NOT NULL DEFAULT 0,
@@ -199,7 +479,7 @@ export function applySchema(db: Database.Database) {
     -- pending until a delivery run marks it sent. (user_id, kind, dedupe_key) makes
     -- queueing the same event twice a no-op.
     CREATE TABLE IF NOT EXISTS notifications (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       kind TEXT NOT NULL CHECK (kind IN ('booking.requested')),
       dedupe_key TEXT NOT NULL,
@@ -225,7 +505,7 @@ export function applySchema(db: Database.Database) {
     -- bookings, so the live-slot unique index is not touched and a block never looks
     -- like a guest hold.
     CREATE TABLE IF NOT EXISTS venue_blocks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
       venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
       date TEXT NOT NULL,
       reason TEXT NOT NULL DEFAULT '',
@@ -236,7 +516,7 @@ export function applySchema(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS venue_blocks_date ON venue_blocks (venue_id, date);
 
     CREATE TABLE IF NOT EXISTS reviews (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
       venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
@@ -244,98 +524,9 @@ export function applySchema(db: Database.Database) {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE (venue_id, user_id)
     );
-  `);
 
-  // Databases created before payments shipped still need the booking column.
-  ensureColumn(
-    db,
-    "bookings",
-    "payment_status",
-    "TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'authorised', 'paid', 'refunded'))",
-  );
-
-  // Multi-slot bookings group their rows; older rows become single-row groups.
-  ensureColumn(db, "bookings", "group_id", "TEXT NOT NULL DEFAULT ''");
-  db.exec("UPDATE bookings SET group_id = 'legacy-' || id WHERE group_id = ''");
-
-  // Hold expiry adds a status value, which SQLite only accepts by rebuilding the
-  // table. The rebuild carries the payment_status and group_id columns added above.
-  migrateBookingSchema(db);
-  backfillHoldExpiry(db);
-  createBookingIndexes(db);
-
-  // Location data is optional so existing listings keep working without it.
-  ensureColumn(db, "venues", "latitude", "REAL");
-  ensureColumn(db, "venues", "longitude", "REAL");
-  // Recurring availability: comma-separated weekday numbers, all seven by default.
-  ensureColumn(db, "venues", "open_weekdays", "TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6'");
-
-  // Payouts settled by hand record which administrator sent the money.
-  ensureColumn(db, "payouts", "paid_by", "INTEGER REFERENCES users(id)");
-  ensureColumn(db, "payouts", "last_error", "TEXT");
-
-  // Owners can save a WhatsApp number for outbox alerts.
-  ensureColumn(db, "users", "whatsapp_phone", "TEXT");
-
-  // Hosted gateway handles (for example a Razorpay order id and payment id) so a
-  // signed webhook can be matched back to the deposit rows it settles.
-  ensureColumn(db, "payments", "provider_order_id", "TEXT");
-  ensureColumn(db, "payments", "provider_payment_id", "TEXT");
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS payments_provider_order
-      ON payments (provider_order_id) WHERE provider_order_id IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS payments_provider_payment
-      ON payments (provider_payment_id) WHERE provider_payment_id IS NOT NULL;
-  `);
-}
-
-/**
- * The current `bookings` definition. The hold-expiry migration rebuilds the table
- * from this same text, so a fresh database and a migrated one cannot drift apart.
- */
-function bookingsTableSql(name = "bookings"): string {
-  return `
-    CREATE TABLE IF NOT EXISTS ${name} (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
-      renter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      date TEXT NOT NULL,
-      slot TEXT NOT NULL,
-      guests INTEGER NOT NULL,
-      total INTEGER NOT NULL,
-      -- Rows created by one request (one or more slots on the same date) share a group.
-      group_id TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'confirmed', 'declined', 'cancelled', 'expired')),
-      payment_status TEXT NOT NULL DEFAULT 'unpaid'
-        CHECK (payment_status IN ('unpaid', 'authorised', 'paid', 'refunded')),
-      note TEXT NOT NULL DEFAULT '',
-      -- A pending request holds its slot only until this UTC timestamp.
-      expires_at TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-  `;
-}
-
-/** Columns copied by the rebuild; `expires_at` is added separately with a default. */
-const BOOKING_COLUMNS = [
-  "id",
-  "venue_id",
-  "renter_id",
-  "date",
-  "slot",
-  "guests",
-  "total",
-  "group_id",
-  "status",
-  "payment_status",
-  "note",
-  "created_at",
-] as const;
-
-function createBookingIndexes(db: Database.Database) {
-  db.exec(`
-    -- A venue can only be held by one live booking per date + slot.
+    -- A venue can only be held by one live booking per date + slot. This partial
+    -- unique index is the double-booking guard, exactly as it was on SQLite.
     CREATE UNIQUE INDEX IF NOT EXISTS bookings_live_slot
       ON bookings (venue_id, date, slot)
       WHERE status IN ('pending', 'confirmed');
@@ -351,57 +542,7 @@ function createBookingIndexes(db: Database.Database) {
   `);
 }
 
-/**
- * Adds the `expired` status to databases created before hold expiry shipped.
- * SQLite cannot edit a CHECK constraint in place, so the table is rebuilt inside a
- * single transaction: same ids, same rows, same references from `payments`.
- */
-function migrateBookingSchema(db: Database.Database) {
-  const current = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bookings'")
-    .get() as { sql: string } | undefined;
-  if (!current || current.sql.includes("'expired'")) return;
-
-  const present = new Set(
-    (db.prepare("PRAGMA table_info(bookings)").all() as { name: string }[]).map(
-      (column) => column.name,
-    ),
-  );
-  const carried = BOOKING_COLUMNS.filter((column) => present.has(column));
-  const expiresAt = present.has("expires_at")
-    ? "expires_at"
-    : "CASE WHEN status = 'pending' THEN datetime(created_at, '+48 hours') ELSE NULL END";
-
-  // Foreign keys are enforced on this connection, so they must be off while the
-  // referencing table is dropped and the rebuilt one takes its name.
-  db.pragma("foreign_keys = OFF");
-  try {
-    db.transaction(() => {
-      db.exec(bookingsTableSql("bookings_new").replace("IF NOT EXISTS ", ""));
-      db.exec(
-        `INSERT INTO bookings_new (${carried.join(", ")}, expires_at)
-         SELECT ${carried.join(", ")}, ${expiresAt} FROM bookings`,
-      );
-      db.exec("DROP TABLE bookings");
-      db.exec("ALTER TABLE bookings_new RENAME TO bookings");
-    })();
-  } finally {
-    db.pragma("foreign_keys = ON");
-  }
-}
-
-/** Legacy pending rows inherit the default hold window from their creation time. */
-function backfillHoldExpiry(db: Database.Database) {
-  db.exec(
-    "UPDATE bookings SET expires_at = datetime(created_at, '+48 hours') WHERE status = 'pending' AND expires_at IS NULL",
-  );
-}
-
-function ensureColumn(db: Database.Database, table: string, column: string, definition: string) {
-  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  if (columns.some((entry) => entry.name === column)) return;
-  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-}
+/* -------------------------------------------------------------------- seed */
 
 type SeedVenue = {
   owner: "maya" | "dev" | "sana";
@@ -571,60 +712,69 @@ function daysFromNow(days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function seed(db: Database.Database) {
-  const count = db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number };
-  if (count.n > 0) return;
+async function seed(db: Db) {
+  const count = await db.prepare("SELECT COUNT(*) AS n FROM users").get<{ n: number }>();
+  if (!count || count.n > 0) return;
 
   const insertUser = db.prepare(
-    "INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)",
+    "INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?) RETURNING id",
   );
   const password = hashPassword("Password123!");
 
-  const maya = insertUser.run("Maya Kapoor", "owner@bookmyvenue.com", password, "owner").lastInsertRowid;
-  const dev = insertUser.run("Dev Sharma", "dev@bookmyvenue.com", password, "owner").lastInsertRowid;
-  const sana = insertUser.run("Sana Iyer", "sana@bookmyvenue.com", password, "owner").lastInsertRowid;
-  const renter = insertUser.run("Riya Nair", "renter@bookmyvenue.com", password, "renter").lastInsertRowid;
-  insertUser.run("Arjun Mehta", "arjun@example.com", password, "renter");
-  insertUser.run("Platform Admin", "admin@bookmyvenue.com", password, "admin");
+  const maya = (
+    await insertUser.run("Maya Kapoor", "owner@bookmyvenue.com", password, "owner")
+  ).lastInsertRowid;
+  const dev = (
+    await insertUser.run("Dev Sharma", "dev@bookmyvenue.com", password, "owner")
+  ).lastInsertRowid;
+  const sana = (
+    await insertUser.run("Sana Iyer", "sana@bookmyvenue.com", password, "owner")
+  ).lastInsertRowid;
+  const renter = (
+    await insertUser.run("Riya Nair", "renter@bookmyvenue.com", password, "renter")
+  ).lastInsertRowid;
+  await insertUser.run("Arjun Mehta", "arjun@example.com", password, "renter");
+  await insertUser.run("Platform Admin", "admin@bookmyvenue.com", password, "admin");
 
   const owners = { maya, dev, sana } as const;
 
   const insertVenue = db.prepare(`
     INSERT INTO venues (owner_id, slug, name, tagline, description, type, city, address,
                         capacity, price_per_slot, amenities, image, latitude, longitude, status)
-    VALUES (@owner_id, @slug, @name, @tagline, @description, @type, @city, @address,
-            @capacity, @price, @amenities, @image, @latitude, @longitude, @status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    RETURNING id
   `);
 
   const venueIds = new Map<string, number>();
   for (const venue of SEED_VENUES) {
     const coordinates = SEED_COORDINATES[venue.slug];
-    const { lastInsertRowid } = insertVenue.run({
-      owner_id: owners[venue.owner],
-      slug: venue.slug,
-      name: venue.name,
-      tagline: venue.tagline,
-      description: venue.description,
-      type: venue.type,
-      city: venue.city,
-      address: venue.address,
-      capacity: venue.capacity,
-      price: venue.price,
-      amenities: JSON.stringify(venue.amenities),
-      image: venue.image,
-      latitude: coordinates?.latitude ?? null,
-      longitude: coordinates?.longitude ?? null,
-      status: venue.status,
-    });
-    venueIds.set(venue.slug, Number(lastInsertRowid));
+    const { lastInsertRowid } = await insertVenue.run(
+      owners[venue.owner],
+      venue.slug,
+      venue.name,
+      venue.tagline,
+      venue.description,
+      venue.type,
+      venue.city,
+      venue.address,
+      venue.capacity,
+      venue.price,
+      JSON.stringify(venue.amenities),
+      venue.image,
+      coordinates?.latitude ?? null,
+      coordinates?.longitude ?? null,
+      venue.status,
+    );
+    venueIds.set(venue.slug, lastInsertRowid);
   }
 
   const insertBooking = db.prepare(`
     INSERT INTO bookings (venue_id, renter_id, date, slot, guests, total, group_id, status, note)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    RETURNING id
   `);
-  const skylineBooking = Number(
-    insertBooking.run(
+  const skylineBooking = (
+    await insertBooking.run(
       venueIds.get("skyline-rooftop"),
       renter,
       daysFromNow(9),
@@ -634,9 +784,9 @@ function seed(db: Database.Database) {
       randomUUID(),
       "confirmed",
       "Team offsite — vegetarian dinner for 60.",
-    ).lastInsertRowid,
-  );
-  insertBooking.run(
+    )
+  ).lastInsertRowid;
+  await insertBooking.run(
     venueIds.get("the-amber-banquet"),
     renter,
     daysFromNow(21),
@@ -651,31 +801,42 @@ function seed(db: Database.Database) {
   const insertReview = db.prepare(
     "INSERT INTO reviews (venue_id, user_id, rating, comment) VALUES (?, ?, ?, ?)",
   );
-  insertReview.run(venueIds.get("the-amber-banquet"), renter, 5, "Spotless hall, and the event manager handled our decor vendors without a fuss.");
-  insertReview.run(venueIds.get("skyline-rooftop"), renter, 4, "The skyline at sunset is the whole show. Sound carried well, lift access is a bit slow.");
-  insertReview.run(venueIds.get("the-reading-room-cafe"), renter, 5, "We booked the evening slot for a book club of 30. Quiet, warm, and the coffee kept coming.");
+  await insertReview.run(venueIds.get("the-amber-banquet"), renter, 5, "Spotless hall, and the event manager handled our decor vendors without a fuss.");
+  await insertReview.run(venueIds.get("skyline-rooftop"), renter, 4, "The skyline at sunset is the whole show. Sound carried well, lift access is a bit slow.");
+  await insertReview.run(venueIds.get("the-reading-room-cafe"), renter, 5, "We booked the evening slot for a book club of 30. Quiet, warm, and the coffee kept coming.");
 
   // The seeded confirmed booking already has its 25% deposit settled, so the demo
   // dashboard and owner studio start with a realistic payment record.
-  db.prepare(
-    `INSERT INTO payments (booking_id, provider, reference, amount, status, paid_at)
-     VALUES (?, 'demo', 'demo_seed_skyline', ?, 'paid', datetime('now'))`,
-  ).run(skylineBooking, depositFor(18500));
-  db.prepare("UPDATE bookings SET payment_status = 'paid' WHERE id = ?").run(skylineBooking);
-  db.prepare(
-    `INSERT INTO payouts (booking_id, owner_id, amount, status, reference, paid_at)
-     VALUES (?, (SELECT owner_id FROM venues WHERE id = ?), ?, 'paid', 'demo_payout_seed', datetime('now'))`,
-  ).run(skylineBooking, venueIds.get("skyline-rooftop"), payoutFor(18500));
+  await db
+    .prepare(
+      `INSERT INTO payments (booking_id, provider, reference, amount, status, paid_at)
+       VALUES (?, 'demo', 'demo_seed_skyline', ?, 'paid', datetime('now'))`,
+    )
+    .run(skylineBooking, depositFor(18500));
+  await db.prepare("UPDATE bookings SET payment_status = 'paid' WHERE id = ?").run(skylineBooking);
+  await db
+    .prepare(
+      `INSERT INTO payouts (booking_id, owner_id, amount, status, reference, paid_at)
+       VALUES (?, (SELECT owner_id FROM venues WHERE id = ?), ?, 'paid', 'demo_payout_seed', datetime('now'))`,
+    )
+    .run(skylineBooking, venueIds.get("skyline-rooftop"), payoutFor(18500));
 }
 
 /** Fills in the demo coordinates on databases seeded before maps shipped. */
-function backfillCoordinates(db: Database.Database) {
+async function backfillCoordinates(db: Db) {
   const update = db.prepare(
     "UPDATE venues SET latitude = ?, longitude = ? WHERE slug = ? AND (latitude IS NULL OR longitude IS NULL)",
   );
   for (const [slug, point] of Object.entries(SEED_COORDINATES)) {
-    update.run(point.latitude, point.longitude, slug);
+    await update.run(point.latitude, point.longitude, slug);
   }
+}
+
+/** Legacy pending rows inherit the default hold window from their creation time. */
+async function backfillHoldExpiry(db: Db) {
+  await db.exec(
+    "UPDATE bookings SET expires_at = to_char(created_at::timestamp + interval '48 hours', 'YYYY-MM-DD HH24:MI:SS') WHERE status = 'pending' AND expires_at IS NULL",
+  );
 }
 
 /**
@@ -690,22 +851,81 @@ export function demoSeedEnabled(env: Record<string, string | undefined> = proces
   return env.NODE_ENV !== "production";
 }
 
-/** Opens (and migrates) the database. The demo seed only runs when asked for. */
-export function openDb(options: { seedDemo?: boolean; path?: string } = {}): Database.Database {
-  const file = options.path ?? DB_PATH;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new Database(file);
-  applySchema(db);
-  if (options.seedDemo ?? demoSeedEnabled()) seed(db);
-  backfillHoldExpiry(db);
-  backfillCoordinates(db);
+/**
+ * Tests and local runs open many throwaway databases. Booting PGlite costs a few
+ * seconds, so in-memory databases share one instance and take turns: each open
+ * resets the schema and holds the instance until it is closed.
+ */
+let sharedMemory: PGliteInstance | null = null;
+let memoryQueue: Promise<void> = Promise.resolve();
+
+async function acquireSharedMemory(): Promise<{ instance: PGliteInstance; release: () => void }> {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const previous = memoryQueue;
+  memoryQueue = previous.then(() => held);
+  await previous;
+  if (!sharedMemory) {
+    const { PGlite } = await import("@electric-sql/pglite");
+    sharedMemory = new PGlite() as unknown as PGliteInstance;
+  }
+  await sharedMemory.exec("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
+  return { instance: sharedMemory, release };
+}
+
+export type OpenDbOptions = {
+  /** Seeds the demo marketplace. Defaults to `demoSeedEnabled()`. */
+  seedDemo?: boolean;
+  /** Postgres connection string; defaults to `DATABASE_URL`, then embedded PGlite. */
+  url?: string;
+  /** Uses a throwaway in-memory Postgres (tests). */
+  memory?: boolean;
+  /** Directory for embedded PGlite; defaults to `PGLITE_PATH` or `data/pgdata`. */
+  pglitePath?: string;
+};
+
+/**
+ * Opens (and migrates) the database. With `DATABASE_URL` set it uses Postgres; without
+ * it, an embedded Postgres (PGlite) keeps local development and tests zero-setup.
+ */
+export async function openDb(options: OpenDbOptions = {}): Promise<Db> {
+  let driver: Driver;
+  const url = options.memory ? undefined : (options.url ?? process.env.DATABASE_URL?.trim());
+
+  if (options.memory) {
+    const lease = await acquireSharedMemory();
+    driver = new PgliteDriver(lease.instance, lease.release);
+  } else if (url) {
+    driver = new PgDriver(url);
+  } else {
+    const dir = options.pglitePath ?? process.env.PGLITE_PATH ?? path.join(process.cwd(), "data", "pgdata");
+    fs.mkdirSync(dir, { recursive: true });
+    const { PGlite } = await import("@electric-sql/pglite");
+    driver = new PgliteDriver(
+      new PGlite(path.join(dir, "bookmyvenue")) as unknown as PGliteInstance,
+    );
+  }
+
+  const db = makeDb(driver);
+  await applySchema(db);
+  if (options.seedDemo ?? demoSeedEnabled()) await seed(db);
+  await backfillHoldExpiry(db);
+  await backfillCoordinates(db);
   // Owners get an inbox row for every request already waiting on them.
-  backfillRequestNotifications(db);
+  const { backfillRequestNotifications } = await import("./notifications");
+  await backfillRequestNotifications(db);
   return db;
 }
 
-export function getDb(): Database.Database {
-  if (globalThis.__bmvDb) return globalThis.__bmvDb;
-  globalThis.__bmvDb = openDb();
+declare global {
+  // eslint-disable-next-line no-var
+  var __bmvDb: Promise<Db> | undefined;
+}
+
+/** One database connection (or pool) per process. */
+export function getDb(): Promise<Db> {
+  if (!globalThis.__bmvDb) globalThis.__bmvDb = openDb();
   return globalThis.__bmvDb;
 }

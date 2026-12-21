@@ -36,12 +36,12 @@ export default async function AdminPage({ searchParams }: Props) {
   const user = await requireUser("admin", "/admin");
   const query = await searchParams;
 
-  const db = getDb();
-  const stats = getAdminStats();
-  const pending = getPendingVenues();
-  const totals = ledgerTotals(db);
-  const ledger = adminLedger(db, LEDGER_LIMIT);
-  const rate = commissionBps(db);
+  const db = await getDb();
+  const stats = await getAdminStats();
+  const pending = await getPendingVenues();
+  const totals = await ledgerTotals(db);
+  const ledger = await adminLedger(db, LEDGER_LIMIT);
+  const rate = await commissionBps(db);
 
   return (
     <div className="wrap section">

@@ -17,8 +17,8 @@ import { createFixture, type Fixture } from "./support/fixture";
 
 const DATE = "2030-05-14";
 
-function book(fixture: Fixture, total = 42000) {
-  const result = createBookingRequest(fixture.db, {
+async function book(fixture: Fixture, total = 42000) {
+  const result = await createBookingRequest(fixture.db, {
     venueId: fixture.banquet,
     renterId: fixture.riya,
     date: DATE,
@@ -30,8 +30,8 @@ function book(fixture: Fixture, total = 42000) {
   return result.value;
 }
 
-function paymentStatusOf(fixture: Fixture, bookingId: number): string {
-  const row = fixture.db
+async function paymentStatusOf(fixture: Fixture, bookingId: number): Promise<string> {
+  const row = await fixture.db
     .prepare("SELECT payment_status FROM bookings WHERE id = ?")
     .get(bookingId) as { payment_status: string } | undefined;
   assert.ok(row);
@@ -39,7 +39,7 @@ function paymentStatusOf(fixture: Fixture, bookingId: number): string {
 }
 
 describe("deposit arithmetic", () => {
-  it("takes a quarter of the booking total in whole rupees", () => {
+  it("takes a quarter of the booking total in whole rupees", async () => {
     assert.equal(depositFor(42000), 10500);
     assert.equal(depositFor(18500), 4625);
     assert.equal(depositFor(6500), 1625);
@@ -47,27 +47,27 @@ describe("deposit arithmetic", () => {
     assert.equal(depositFor(500), 125);
   });
 
-  it("treats missing or negative totals as zero", () => {
+  it("treats missing or negative totals as zero", async () => {
     assert.equal(depositFor(0), 0);
     assert.equal(depositFor(-500), 0);
     assert.equal(depositFor(Number.NaN), 0);
   });
 
-  it("keeps the platform fee at zero, so the owner is paid the full total", () => {
+  it("keeps the platform fee at zero, so the owner is paid the full total", async () => {
     assert.equal(platformFeeFor(42000), 0);
     assert.equal(payoutFor(42000), 42000);
   });
 });
 
 describe("deposits on confirmation", () => {
-  it("opens the deposit the guest owes when an owner accepts a request", () => {
-    const fixture = createFixture();
+  it("opens the deposit the guest owes when an owner accepts a request", async () => {
+    const fixture = await createFixture();
     try {
-      const bookingId = book(fixture);
-      const accepted = respondToBooking(fixture.db, bookingId, fixture.maya, "accept");
+      const bookingId = await book(fixture);
+      const accepted = await respondToBooking(fixture.db, bookingId, fixture.maya, "accept");
       assert.equal(accepted.ok, true);
 
-      const payment = getPaymentForBooking(fixture.db, bookingId);
+      const payment = await getPaymentForBooking(fixture.db, bookingId);
       assert.ok(payment, "a payment row should exist");
       assert.equal(payment.status, "authorised");
       assert.equal(payment.amount, 10500);
@@ -75,144 +75,144 @@ describe("deposits on confirmation", () => {
       assert.equal(payment.provider, "demo");
       assert.match(payment.reference, /^demo_[0-9a-f-]{36}$/);
       assert.equal(payment.paid_at, null);
-      assert.equal(paymentStatusOf(fixture, bookingId), "authorised");
+      assert.equal(await paymentStatusOf(fixture, bookingId), "authorised");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("leaves a declined request unpaid", () => {
-    const fixture = createFixture();
+  it("leaves a declined request unpaid", async () => {
+    const fixture = await createFixture();
     try {
-      const bookingId = book(fixture);
-      assert.equal(respondToBooking(fixture.db, bookingId, fixture.maya, "decline").ok, true);
-      assert.equal(getPaymentForBooking(fixture.db, bookingId), null);
-      assert.equal(paymentStatusOf(fixture, bookingId), "unpaid");
+      const bookingId = await book(fixture);
+      assert.equal((await respondToBooking(fixture.db, bookingId, fixture.maya, "decline")).ok, true);
+      assert.equal(await getPaymentForBooking(fixture.db, bookingId), null);
+      assert.equal(await paymentStatusOf(fixture, bookingId), "unpaid");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("takes no deposit when payments are switched off", () => {
-    const fixture = createFixture();
+  it("takes no deposit when payments are switched off", async () => {
+    const fixture = await createFixture();
     const previous = process.env.PAYMENTS_ENABLED;
     process.env.PAYMENTS_ENABLED = "false";
     try {
-      const bookingId = book(fixture);
-      assert.equal(respondToBooking(fixture.db, bookingId, fixture.maya, "accept").ok, true);
-      assert.equal(getPaymentForBooking(fixture.db, bookingId), null);
-      assert.equal(paymentStatusOf(fixture, bookingId), "unpaid");
-      const booking = fixture.db
+      const bookingId = await book(fixture);
+      assert.equal((await respondToBooking(fixture.db, bookingId, fixture.maya, "accept")).ok, true);
+      assert.equal(await getPaymentForBooking(fixture.db, bookingId), null);
+      assert.equal(await paymentStatusOf(fixture, bookingId), "unpaid");
+      const booking = await fixture.db
         .prepare("SELECT status FROM bookings WHERE id = ?")
         .get(bookingId) as { status: string };
       assert.equal(booking.status, "confirmed");
     } finally {
       if (previous === undefined) delete process.env.PAYMENTS_ENABLED;
       else process.env.PAYMENTS_ENABLED = previous;
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("refunds the deposit when a confirmed booking is cancelled", () => {
-    const fixture = createFixture();
+  it("refunds the deposit when a confirmed booking is cancelled", async () => {
+    const fixture = await createFixture();
     try {
-      const bookingId = book(fixture);
-      assert.equal(respondToBooking(fixture.db, bookingId, fixture.maya, "accept").ok, true);
-      assert.equal(cancelBooking(fixture.db, bookingId, fixture.riya).ok, true);
+      const bookingId = await book(fixture);
+      assert.equal((await respondToBooking(fixture.db, bookingId, fixture.maya, "accept")).ok, true);
+      assert.equal((await cancelBooking(fixture.db, bookingId, fixture.riya)).ok, true);
 
-      const payment = getPaymentForBooking(fixture.db, bookingId);
+      const payment = await getPaymentForBooking(fixture.db, bookingId);
       assert.equal(payment?.status, "refunded");
-      assert.equal(paymentStatusOf(fixture, bookingId), "refunded");
+      assert.equal(await paymentStatusOf(fixture, bookingId), "refunded");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("cancels a pending request without touching payments", () => {
-    const fixture = createFixture();
+  it("cancels a pending request without touching payments", async () => {
+    const fixture = await createFixture();
     try {
-      const bookingId = book(fixture);
-      assert.equal(cancelBooking(fixture.db, bookingId, fixture.riya).ok, true);
-      assert.equal(getPaymentForBooking(fixture.db, bookingId), null);
-      assert.equal(paymentStatusOf(fixture, bookingId), "unpaid");
+      const bookingId = await book(fixture);
+      assert.equal((await cancelBooking(fixture.db, bookingId, fixture.riya)).ok, true);
+      assert.equal(await getPaymentForBooking(fixture.db, bookingId), null);
+      assert.equal(await paymentStatusOf(fixture, bookingId), "unpaid");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("opens the deposit once, even if confirmation is retried", () => {
-    const fixture = createFixture();
+  it("opens the deposit once, even if confirmation is retried", async () => {
+    const fixture = await createFixture();
     try {
-      const bookingId = book(fixture);
-      const first = openDepositOnConfirmation(fixture.db, bookingId, 42000);
-      const second = openDepositOnConfirmation(fixture.db, bookingId, 42000);
+      const bookingId = await book(fixture);
+      const first = await openDepositOnConfirmation(fixture.db, bookingId, 42000);
+      const second = await openDepositOnConfirmation(fixture.db, bookingId, 42000);
 
       assert.ok(first);
       assert.equal(second?.id, first.id);
       assert.equal(second?.reference, first.reference);
 
-      const count = fixture.db
+      const count = await fixture.db
         .prepare("SELECT COUNT(*) AS n FROM payments WHERE booking_id = ?")
         .get(bookingId) as { n: number };
       assert.equal(count.n, 1);
-      assert.equal(paymentStatusOf(fixture, bookingId), "authorised");
+      assert.equal(await paymentStatusOf(fixture, bookingId), "authorised");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("keeps the deposit authorised for a real provider until its webhook arrives", () => {
-    const fixture = createFixture();
+  it("keeps the deposit authorised for a real provider until its webhook arrives", async () => {
+    const fixture = await createFixture();
     try {
-      const payment = openDepositOnConfirmation(fixture.db, book(fixture), 42000, {
+      const payment = await openDepositOnConfirmation(fixture.db, await book(fixture), 42000, {
         provider: "stripe",
       });
       assert.equal(payment?.status, "authorised");
       assert.equal(payment?.amount, 10500);
       assert.match(payment?.reference ?? "", /^stripe_/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
 
 describe("capturing and replaying payments", () => {
-  it("settles an authorised deposit exactly once", () => {
-    const fixture = createFixture();
+  it("settles an authorised deposit exactly once", async () => {
+    const fixture = await createFixture();
     try {
-      const payment = openDepositOnConfirmation(fixture.db, book(fixture), 42000, {
+      const payment = await openDepositOnConfirmation(fixture.db, await book(fixture), 42000, {
         provider: "stripe",
       });
       assert.ok(payment);
 
-      const first = capturePayment(fixture.db, payment.reference);
+      const first = await capturePayment(fixture.db, payment.reference);
       assert.equal(first.ok, true);
       if (first.ok) assert.equal(first.value.duplicate, false);
 
-      const second = capturePayment(fixture.db, payment.reference);
+      const second = await capturePayment(fixture.db, payment.reference);
       assert.equal(second.ok, true);
       if (second.ok) assert.equal(second.value.duplicate, true);
-      assert.equal(getPaymentByReference(fixture.db, payment.reference)?.status, "paid");
+      assert.equal((await getPaymentByReference(fixture.db, payment.reference))?.status, "paid");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("refuses to capture a refunded deposit", () => {
-    const fixture = createFixture();
+  it("refuses to capture a refunded deposit", async () => {
+    const fixture = await createFixture();
     try {
-      const bookingId = book(fixture);
-      const payment = openDepositOnConfirmation(fixture.db, bookingId, 42000, {
+      const bookingId = await book(fixture);
+      const payment = await openDepositOnConfirmation(fixture.db, bookingId, 42000, {
         provider: "stripe",
       });
       assert.ok(payment);
-      assert.equal(cancelBooking(fixture.db, bookingId, fixture.riya).ok, true);
+      assert.equal((await cancelBooking(fixture.db, bookingId, fixture.riya)).ok, true);
 
-      const capture = capturePayment(fixture.db, payment.reference);
+      const capture = await capturePayment(fixture.db, payment.reference);
       assert.equal(capture.ok, false);
       if (!capture.ok) assert.equal(capture.message, "That payment has already been refunded.");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
@@ -220,7 +220,7 @@ describe("capturing and replaying payments", () => {
 describe("payment webhooks", () => {
   const SECRET = "whsec_test_value";
 
-  it("verifies an HMAC-SHA256 body signature", () => {
+  it("verifies an HMAC-SHA256 body signature", async () => {
     const body = JSON.stringify({ type: "payment.succeeded", reference: "demo_1" });
     const signature = signWebhookPayload(body, SECRET);
     assert.equal(verifyWebhookSignature(body, signature, SECRET), true);
@@ -231,15 +231,15 @@ describe("payment webhooks", () => {
     assert.equal(verifyWebhookSignature(body, null, SECRET), false);
   });
 
-  it("captures an authorised deposit from payment.succeeded", () => {
-    const fixture = createFixture();
+  it("captures an authorised deposit from payment.succeeded", async () => {
+    const fixture = await createFixture();
     try {
-      const payment = openDepositOnConfirmation(fixture.db, book(fixture), 42000, {
+      const payment = await openDepositOnConfirmation(fixture.db, await book(fixture), 42000, {
         provider: "stripe",
       });
       assert.ok(payment);
 
-      const result = handleWebhookEvent(fixture.db, {
+      const result = await handleWebhookEvent(fixture.db, {
         type: "payment.succeeded",
         reference: payment.reference,
       });
@@ -248,72 +248,72 @@ describe("payment webhooks", () => {
         assert.equal(result.value.handled, true);
         assert.equal(result.value.duplicate, false);
       }
-      assert.equal(getPaymentForBooking(fixture.db, payment.booking_id)?.status, "paid");
+      assert.equal((await getPaymentForBooking(fixture.db, payment.booking_id))?.status, "paid");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("is idempotent when the provider retries a delivery", () => {
-    const fixture = createFixture();
+  it("is idempotent when the provider retries a delivery", async () => {
+    const fixture = await createFixture();
     try {
-      const bookingId = book(fixture);
-      const payment = openDepositOnConfirmation(fixture.db, bookingId, 42000, {
+      const bookingId = await book(fixture);
+      const payment = await openDepositOnConfirmation(fixture.db, bookingId, 42000, {
         provider: "stripe",
       });
       assert.ok(payment);
-      handleWebhookEvent(fixture.db, { type: "payment.succeeded", reference: payment.reference });
+      await handleWebhookEvent(fixture.db, { type: "payment.succeeded", reference: payment.reference });
 
-      const replay = handleWebhookEvent(fixture.db, {
+      const replay = await handleWebhookEvent(fixture.db, {
         type: "payment.succeeded",
         reference: payment.reference,
       });
       assert.equal(replay.ok, true);
       if (replay.ok) assert.equal(replay.value.duplicate, true);
-      assert.equal(getPaymentForBooking(fixture.db, bookingId)?.status, "paid");
+      assert.equal((await getPaymentForBooking(fixture.db, bookingId))?.status, "paid");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("refunds from payment.refunded and ignores a repeat", () => {
-    const fixture = createFixture();
+  it("refunds from payment.refunded and ignores a repeat", async () => {
+    const fixture = await createFixture();
     try {
-      const bookingId = book(fixture);
-      assert.equal(respondToBooking(fixture.db, bookingId, fixture.maya, "accept").ok, true);
-      const payment = getPaymentForBooking(fixture.db, bookingId);
+      const bookingId = await book(fixture);
+      assert.equal((await respondToBooking(fixture.db, bookingId, fixture.maya, "accept")).ok, true);
+      const payment = await getPaymentForBooking(fixture.db, bookingId);
       assert.ok(payment);
 
-      const first = handleWebhookEvent(fixture.db, {
+      const first = await handleWebhookEvent(fixture.db, {
         type: "payment.refunded",
         reference: payment.reference,
       });
       assert.equal(first.ok, true);
       if (first.ok) assert.equal(first.value.duplicate, false);
-      assert.equal(getPaymentForBooking(fixture.db, bookingId)?.status, "refunded");
+      assert.equal((await getPaymentForBooking(fixture.db, bookingId))?.status, "refunded");
 
-      const second = handleWebhookEvent(fixture.db, {
+      const second = await handleWebhookEvent(fixture.db, {
         type: "payment.refunded",
         reference: payment.reference,
       });
       assert.equal(second.ok, true);
       if (second.ok) assert.equal(second.value.duplicate, true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("rejects an unknown reference", () => {
-    const fixture = createFixture();
+  it("rejects an unknown reference", async () => {
+    const fixture = await createFixture();
     try {
-      const result = handleWebhookEvent(fixture.db, {
+      const result = await handleWebhookEvent(fixture.db, {
         type: "payment.succeeded",
         reference: "demo_missing",
       });
       assert.equal(result.ok, false);
       if (!result.ok) assert.equal(result.message, "That payment was not found.");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });

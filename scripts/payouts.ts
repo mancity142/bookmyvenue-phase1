@@ -9,12 +9,17 @@ import { payoutProviderName, transferDuePayouts } from "../src/lib/payouts";
  */
 async function main() {
   const provider = payoutProviderName();
-  const summary = await transferDuePayouts(getDb(), {});
+  const db = await getDb();
+  try {
+    const summary = await transferDuePayouts(db, {});
 
-  console.log(
-    `Provider: ${provider}. Due: ${summary.due}. Sent: ${summary.sent}. ` +
-      `Failed: ${summary.failed}. Skipped: ${summary.skipped}.`,
-  );
+    console.log(
+      `Provider: ${provider}. Due: ${summary.due}. Sent: ${summary.sent}. ` +
+        `Failed: ${summary.failed}. Skipped: ${summary.skipped}.`,
+    );
+  } finally {
+    await db.close();
+  }
 }
 
 main().catch((error) => {

@@ -15,7 +15,7 @@ const BENGALURU = { latitude: 12.9716, longitude: 77.5946 };
 const MUMBAI = { latitude: 19.076, longitude: 72.8777 };
 
 describe("coordinates", () => {
-  it("accepts real points and rejects everything else", () => {
+  it("accepts real points and rejects everything else", async () => {
     assert.equal(isValidCoordinates(BENGALURU), true);
     assert.equal(isValidCoordinates({ latitude: 90, longitude: 180 }), true);
     assert.equal(isValidCoordinates({ latitude: 91, longitude: 0 }), false);
@@ -24,14 +24,14 @@ describe("coordinates", () => {
     assert.equal(isValidCoordinates(null), false);
   });
 
-  it("parses the near query parameter", () => {
+  it("parses the near query parameter", async () => {
     assert.deepEqual(parseCoordinateQuery("12.9716,77.5946"), BENGALURU);
     assert.equal(parseCoordinateQuery("12.9716"), null);
     assert.equal(parseCoordinateQuery("north,77"), null);
     assert.equal(parseCoordinateQuery(""), null);
   });
 
-  it("knows city centres including the seeded cities", () => {
+  it("knows city centres including the seeded cities", async () => {
     assert.deepEqual(cityCentre("Bengaluru"), BENGALURU);
     assert.deepEqual(cityCentre("  MUMBAI "), { latitude: 19.076, longitude: 72.8777 });
     assert.equal(cityCentre("Atlantis"), null);
@@ -39,13 +39,13 @@ describe("coordinates", () => {
 });
 
 describe("distance", () => {
-  it("measures the Bengaluru-Mumbai great-circle distance", () => {
+  it("measures the Bengaluru-Mumbai great-circle distance", async () => {
     const km = haversineKm(BENGALURU, MUMBAI);
     assert.ok(km > 840 && km < 860, `expected about 845 km, got ${km}`);
     assert.equal(haversineKm(BENGALURU, BENGALURU), 0);
   });
 
-  it("formats metres and kilometres", () => {
+  it("formats metres and kilometres", async () => {
     assert.equal(formatDistanceKm(0.42), "400 m");
     assert.equal(formatDistanceKm(2.34), "2.3 km");
     assert.equal(formatDistanceKm(24.6), "25 km");
@@ -54,7 +54,7 @@ describe("distance", () => {
 });
 
 describe("map links", () => {
-  it("builds a keyless OpenStreetMap embed around the venue", () => {
+  it("builds a keyless OpenStreetMap embed around the venue", async () => {
     const url = osmEmbedUrl(BENGALURU);
     assert.match(url, /^https:\/\/www\.openstreetmap\.org\/export\/embed\.html\?/);
     assert.match(url, /marker=12\.9716,77\.5946/);

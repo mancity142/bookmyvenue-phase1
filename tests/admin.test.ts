@@ -27,56 +27,56 @@ async function confirmedBooking(fixture: Fixture, total = 42000, slot = "evening
   });
   if (!created.ok) throw new Error(`fixture booking was rejected: ${created.message}`);
 
-  const accepted = respondToBooking(fixture.db, created.value.bookingIds[0], fixture.maya, "accept");
+  const accepted = await respondToBooking(fixture.db, created.value.bookingIds[0], fixture.maya, "accept");
   if (!accepted.ok) throw new Error(`fixture accept was rejected: ${accepted.message}`);
 
-  const payment = getPaymentForBooking(fixture.db, created.value.bookingIds[0]);
+  const payment = await getPaymentForBooking(fixture.db, created.value.bookingIds[0]);
   if (!payment) throw new Error("fixture deposit was not opened");
   return { group: created.value, payment };
 }
 
 describe("commission setting", () => {
-  it("starts at zero until an administrator sets it", () => {
-    const fixture = createFixture();
+  it("starts at zero until an administrator sets it", async () => {
+    const fixture = await createFixture();
     try {
-      const row = fixture.db.prepare("SELECT COUNT(*) AS n FROM settings").get() as { n: number };
+      const row = await fixture.db.prepare("SELECT COUNT(*) AS n FROM settings").get() as { n: number };
       assert.equal(row.n, 0);
-      assert.equal(commissionBps(fixture.db), DEFAULT_COMMISSION_BPS);
+      assert.equal(await commissionBps(fixture.db), DEFAULT_COMMISSION_BPS);
       assert.equal(DEFAULT_COMMISSION_BPS, 0);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("stores basis points and reads them back", () => {
-    const fixture = createFixture();
+  it("stores basis points and reads them back", async () => {
+    const fixture = await createFixture();
     try {
-      assert.deepEqual(setCommissionBps(fixture.db, 1000), { ok: true, bps: 1000 });
-      assert.equal(commissionBps(fixture.db), 1000);
+      assert.deepEqual(await setCommissionBps(fixture.db, 1000), { ok: true, bps: 1000 });
+      assert.equal(await commissionBps(fixture.db), 1000);
 
-      setCommissionBps(fixture.db, 750);
-      assert.equal(commissionBps(fixture.db), 750);
+      await setCommissionBps(fixture.db, 750);
+      assert.equal(await commissionBps(fixture.db), 750);
 
-      const rows = fixture.db.prepare("SELECT COUNT(*) AS n FROM settings").get() as { n: number };
+      const rows = await fixture.db.prepare("SELECT COUNT(*) AS n FROM settings").get() as { n: number };
       assert.equal(rows.n, 1, "updating replaces the row instead of adding one");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("refuses a negative or oversized commission", () => {
-    const fixture = createFixture();
+  it("refuses a negative or oversized commission", async () => {
+    const fixture = await createFixture();
     try {
-      assert.equal(setCommissionBps(fixture.db, -100).ok, false);
-      assert.equal(setCommissionBps(fixture.db, MAX_COMMISSION_BPS + 1).ok, false);
-      assert.equal(setCommissionBps(fixture.db, 10.5).ok, false);
-      assert.equal(commissionBps(fixture.db), 0);
+      assert.equal((await setCommissionBps(fixture.db, -100)).ok, false);
+      assert.equal((await setCommissionBps(fixture.db, MAX_COMMISSION_BPS + 1)).ok, false);
+      assert.equal((await setCommissionBps(fixture.db, 10.5)).ok, false);
+      assert.equal(await commissionBps(fixture.db), 0);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("parses the percentage an administrator types", () => {
+  it("parses the percentage an administrator types", async () => {
     assert.deepEqual(parseCommissionPercent("10"), { ok: true, bps: 1000 });
     assert.deepEqual(parseCommissionPercent(" 7.5 "), { ok: true, bps: 750 });
     assert.deepEqual(parseCommissionPercent("12%"), { ok: true, bps: 1200 });
@@ -88,7 +88,7 @@ describe("commission setting", () => {
     assert.equal(parseCommissionPercent("10.555").ok, false);
   });
 
-  it("formats a stored rate for display", () => {
+  it("formats a stored rate for display", async () => {
     assert.equal(formatCommissionPercent(0), "0%");
     assert.equal(formatCommissionPercent(1000), "10%");
     assert.equal(formatCommissionPercent(750), "7.5%");
@@ -97,19 +97,19 @@ describe("commission setting", () => {
 });
 
 describe("commission maths", () => {
-  it("takes the fee in whole rupees and leaves the owner the rest", () => {
+  it("takes the fee in whole rupees and leaves the owner the rest", async () => {
     assert.equal(platformFeeFor(42000, 1000), 4200);
     assert.equal(payoutFor(42000, 1000), 37800);
     assert.equal(platformFeeFor(18500, 750), 1388);
     assert.equal(payoutFor(18500, 750), 17112);
   });
 
-  it("keeps the full total at the default rate", () => {
+  it("keeps the full total at the default rate", async () => {
     assert.equal(platformFeeFor(42000), 0);
     assert.equal(payoutFor(42000), 42000);
   });
 
-  it("treats a missing rate or total as no fee", () => {
+  it("treats a missing rate or total as no fee", async () => {
     assert.equal(platformFeeFor(0, 1000), 0);
     assert.equal(platformFeeFor(-500, 1000), 0);
     assert.equal(platformFeeFor(42000, 0), 0);
@@ -119,13 +119,13 @@ describe("commission maths", () => {
 
 describe("manual payout settlement", () => {
   it("marks a pending payout complete with the transfer reference", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payment } = await confirmedBooking(fixture);
-      capturePayment(fixture.db, payment.reference);
-      const payout = listPayouts(fixture.db, fixture.maya)[0];
+      await capturePayment(fixture.db, payment.reference);
+      const payout = (await listPayouts(fixture.db, fixture.maya))[0];
 
-      const settled = settlePayout(fixture.db, payout.id, {
+      const settled = await settlePayout(fixture.db, payout.id, {
         reference: "UPI-4402-881",
         paidBy: fixture.admin,
       });
@@ -133,7 +133,7 @@ describe("manual payout settlement", () => {
       if (!settled.ok) return;
       assert.deepEqual(settled.value, { reference: "UPI-4402-881", duplicate: false });
 
-      const row = fixture.db
+      const row = await fixture.db
         .prepare("SELECT status, reference, paid_at, paid_by FROM payouts WHERE id = ?")
         .get(payout.id) as {
         status: string;
@@ -146,94 +146,94 @@ describe("manual payout settlement", () => {
       assert.equal(row.paid_by, fixture.admin);
       assert.ok(row.paid_at);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("generates a reference when the operator leaves it blank", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payment } = await confirmedBooking(fixture);
-      capturePayment(fixture.db, payment.reference);
-      const payout = listPayouts(fixture.db, fixture.maya)[0];
+      await capturePayment(fixture.db, payment.reference);
+      const payout = (await listPayouts(fixture.db, fixture.maya))[0];
 
-      const settled = settlePayout(fixture.db, payout.id, { paidBy: fixture.admin });
+      const settled = await settlePayout(fixture.db, payout.id, { paidBy: fixture.admin });
       assert.equal(settled.ok, true);
       if (settled.ok) assert.match(settled.value.reference, /^manual_[0-9a-f-]{36}$/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("is safe to submit twice", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payment } = await confirmedBooking(fixture);
-      capturePayment(fixture.db, payment.reference);
-      const payout = listPayouts(fixture.db, fixture.maya)[0];
+      await capturePayment(fixture.db, payment.reference);
+      const payout = (await listPayouts(fixture.db, fixture.maya))[0];
 
-      assert.equal(settlePayout(fixture.db, payout.id, { reference: "NEFT-77" }).ok, true);
-      const again = settlePayout(fixture.db, payout.id, { reference: "NEFT-77" });
+      assert.equal((await settlePayout(fixture.db, payout.id, { reference: "NEFT-77" })).ok, true);
+      const again = await settlePayout(fixture.db, payout.id, { reference: "NEFT-77" });
       assert.equal(again.ok, true);
       if (again.ok) assert.deepEqual(again.value, { reference: "NEFT-77", duplicate: true });
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("refuses an unknown or refund-cancelled payout", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      assert.equal(settlePayout(fixture.db, 9999).ok, false);
+      assert.equal((await settlePayout(fixture.db, 9999)).ok, false);
 
       const { group, payment } = await confirmedBooking(fixture);
-      capturePayment(fixture.db, payment.reference);
-      assert.equal(cancelBooking(fixture.db, group.bookingIds[0], fixture.riya).ok, true);
+      await capturePayment(fixture.db, payment.reference);
+      assert.equal((await cancelBooking(fixture.db, group.bookingIds[0], fixture.riya)).ok, true);
 
-      const payout = listPayouts(fixture.db, fixture.maya)[0];
+      const payout = (await listPayouts(fixture.db, fixture.maya))[0];
       assert.equal(payout.status, "cancelled");
-      const result = settlePayout(fixture.db, payout.id, { reference: "NEFT-78" });
+      const result = await settlePayout(fixture.db, payout.id, { reference: "NEFT-78" });
       assert.equal(result.ok, false);
       if (!result.ok) assert.match(result.message, /cancelled by a refund/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("rejects a transfer reference that is already on another payout", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payment } = await confirmedBooking(fixture);
-      capturePayment(fixture.db, payment.reference);
-      const payout = listPayouts(fixture.db, fixture.maya)[0];
+      await capturePayment(fixture.db, payment.reference);
+      const payout = (await listPayouts(fixture.db, fixture.maya))[0];
 
       // A second booking, so a second payout, then reuse the first reference.
       const second = await confirmedBooking(fixture, 42000, "morning");
-      capturePayment(fixture.db, second.payment.reference);
-      const secondPayout = listPayouts(fixture.db, fixture.maya).find(
+      await capturePayment(fixture.db, second.payment.reference);
+      const secondPayout = (await listPayouts(fixture.db, fixture.maya)).find(
         (row) => row.id !== payout.id,
       );
       assert.ok(secondPayout);
 
-      assert.equal(settlePayout(fixture.db, payout.id, { reference: "UPI-SAME" }).ok, true);
-      const clash = settlePayout(fixture.db, secondPayout.id, { reference: "UPI-SAME" });
+      assert.equal((await settlePayout(fixture.db, payout.id, { reference: "UPI-SAME" })).ok, true);
+      const clash = await settlePayout(fixture.db, secondPayout.id, { reference: "UPI-SAME" });
       assert.equal(clash.ok, false);
       if (!clash.ok) assert.match(clash.message, /already recorded/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
 
 describe("admin ledger", () => {
   it("shows the guest, owner, deposit and commission split for a booking", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      setCommissionBps(fixture.db, 1000);
+      await setCommissionBps(fixture.db, 1000);
       const { payment } = await confirmedBooking(fixture);
-      capturePayment(fixture.db, payment.reference);
+      await capturePayment(fixture.db, payment.reference);
 
-      const rows = adminLedger(fixture.db);
+      const rows = await adminLedger(fixture.db);
       assert.equal(rows.length, 1);
       const row = rows[0];
       assert.equal(row.venue_name, "Test Banquet");
@@ -247,32 +247,32 @@ describe("admin ledger", () => {
       assert.equal(row.payout_status, "pending");
       assert.equal(row.commission, 4200);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("leaves the commission empty until a deposit is captured", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await confirmedBooking(fixture);
-      const row = adminLedger(fixture.db)[0];
+      const row = (await adminLedger(fixture.db))[0];
       assert.equal(row.deposit, 10500, "the deposit is open but not paid");
       assert.equal(row.payment_status, "authorised");
       assert.equal(row.payout_id, null);
       assert.equal(row.commission, null);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("totals the commission and moves a payout from pending to paid", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      setCommissionBps(fixture.db, 1000);
+      await setCommissionBps(fixture.db, 1000);
       const { payment } = await confirmedBooking(fixture);
-      capturePayment(fixture.db, payment.reference);
+      await capturePayment(fixture.db, payment.reference);
 
-      assert.deepEqual(ledgerTotals(fixture.db), {
+      assert.deepEqual(await ledgerTotals(fixture.db), {
         gross: 42000,
         deposits: 10500,
         commission: 4200,
@@ -280,34 +280,34 @@ describe("admin ledger", () => {
         payoutPaid: 0,
       });
 
-      const payout = listPayouts(fixture.db, fixture.maya)[0];
-      assert.equal(settlePayout(fixture.db, payout.id, { paidBy: fixture.admin }).ok, true);
+      const payout = (await listPayouts(fixture.db, fixture.maya))[0];
+      assert.equal((await settlePayout(fixture.db, payout.id, { paidBy: fixture.admin })).ok, true);
 
-      assert.deepEqual(ledgerTotals(fixture.db), {
+      assert.deepEqual(await ledgerTotals(fixture.db), {
         gross: 42000,
         deposits: 10500,
         commission: 4200,
         payoutPending: 0,
         payoutPaid: 37800,
       });
-      assert.equal(adminLedger(fixture.db)[0].payout_status, "paid");
+      assert.equal((await adminLedger(fixture.db))[0].payout_status, "paid");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("keeps a cancelled payout in the ledger without counting it as owed", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { group, payment } = await confirmedBooking(fixture);
-      capturePayment(fixture.db, payment.reference);
-      cancelBooking(fixture.db, group.bookingIds[0], fixture.riya);
+      await capturePayment(fixture.db, payment.reference);
+      await cancelBooking(fixture.db, group.bookingIds[0], fixture.riya);
 
-      const row = adminLedger(fixture.db)[0];
+      const row = (await adminLedger(fixture.db))[0];
       assert.equal(row.payout_status, "cancelled");
       assert.equal(row.payment_status, "refunded");
       assert.equal(row.commission, null, "a refunded booking earns no commission");
-      assert.deepEqual(ledgerTotals(fixture.db), {
+      assert.deepEqual(await ledgerTotals(fixture.db), {
         gross: 0,
         deposits: 0,
         commission: 0,
@@ -315,41 +315,41 @@ describe("admin ledger", () => {
         payoutPaid: 0,
       });
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
 
 describe("commission on the payout ledger", () => {
   it("queues the net payout at the rate in force when the deposit is captured", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payment } = await confirmedBooking(fixture);
       assert.equal(payment.amount, 10500, "the guest still pays a 25% deposit");
 
-      setCommissionBps(fixture.db, 1000);
-      const captured = capturePayment(fixture.db, payment.reference);
+      await setCommissionBps(fixture.db, 1000);
+      const captured = await capturePayment(fixture.db, payment.reference);
       assert.equal(captured.ok, true);
 
-      const payouts = listPayouts(fixture.db, fixture.maya);
+      const payouts = await listPayouts(fixture.db, fixture.maya);
       assert.equal(payouts.length, 1);
       assert.equal(payouts[0].amount, 37800);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("does not rewrite a queued payout when the rate changes later", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payment } = await confirmedBooking(fixture);
-      setCommissionBps(fixture.db, 1000);
-      capturePayment(fixture.db, payment.reference);
+      await setCommissionBps(fixture.db, 1000);
+      await capturePayment(fixture.db, payment.reference);
 
-      setCommissionBps(fixture.db, 2500);
-      assert.equal(listPayouts(fixture.db, fixture.maya)[0].amount, 37800);
+      await setCommissionBps(fixture.db, 2500);
+      assert.equal((await listPayouts(fixture.db, fixture.maya))[0].amount, 37800);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });

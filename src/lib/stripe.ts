@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import {
   handleWebhookEvent,
   type Payment,
@@ -246,7 +246,7 @@ export type StripeCheckoutOrder = {
  * session is replaced with a new one.
  */
 export async function ensureStripeSession(
-  db: Database.Database,
+  db: Db,
   input: {
     groupId: string;
     baseUrl: string;
@@ -256,7 +256,7 @@ export async function ensureStripeSession(
   },
 ): Promise<Result<StripeCheckoutOrder>> {
   const env = input.env ?? process.env;
-  const payments = db
+  const payments = await db
     .prepare(
       `SELECT p.id, p.booking_id, p.provider, p.reference, p.amount, p.status, p.provider_order_id
        FROM payments p
@@ -264,7 +264,7 @@ export async function ensureStripeSession(
        WHERE b.group_id = ?
        ORDER BY p.id`,
     )
-    .all(input.groupId) as GroupPayment[];
+    .all<GroupPayment>(input.groupId);
 
   const first = payments[0];
   if (!first) return { ok: false, message: "Open the deposit checkout first." };
@@ -335,17 +335,21 @@ export async function ensureStripeSession(
 
   // Two tabs can open the checkout at once; keep whichever session was stored first.
   if (previousSessionId) {
-    db.prepare(
-      "UPDATE payments SET provider_order_id = ? WHERE id = ? AND provider_order_id = ?",
-    ).run(created.value.id, first.id, previousSessionId);
+    await db
+      .prepare(
+        "UPDATE payments SET provider_order_id = ? WHERE id = ? AND provider_order_id = ?",
+      )
+      .run(created.value.id, first.id, previousSessionId);
   } else {
-    db.prepare(
-      "UPDATE payments SET provider_order_id = ? WHERE id = ? AND provider_order_id IS NULL",
-    ).run(created.value.id, first.id);
+    await db
+      .prepare(
+        "UPDATE payments SET provider_order_id = ? WHERE id = ? AND provider_order_id IS NULL",
+      )
+      .run(created.value.id, first.id);
   }
-  const stored = db
+  const stored = await db
     .prepare("SELECT provider_order_id FROM payments WHERE id = ?")
-    .get(first.id) as { provider_order_id: string | null } | undefined;
+    .get<{ provider_order_id: string | null }>(first.id);
   const storedId = stored?.provider_order_id ?? created.value.id;
 
   if (storedId !== created.value.id) {
@@ -486,10 +490,10 @@ type PaymentRow = {
 };
 
 /** Every deposit row in the same booking group as the matched payment. */
-function groupRowsFor(db: Database.Database, match: PaymentRow): PaymentRow[] {
-  const booking = db
+async function groupRowsFor(db: Db, match: PaymentRow): Promise<PaymentRow[]> {
+  const booking = await db
     .prepare("SELECT group_id FROM bookings WHERE id = ?")
-    .get(match.booking_id) as { group_id: string } | undefined;
+    .get<{ group_id: string }>(match.booking_id);
   if (!booking) return [];
   return db
     .prepare(
@@ -499,44 +503,44 @@ function groupRowsFor(db: Database.Database, match: PaymentRow): PaymentRow[] {
        WHERE b.group_id = ?
        ORDER BY p.id`,
     )
-    .all(booking.group_id) as PaymentRow[];
+    .all<PaymentRow>(booking.group_id);
 }
 
-function findPaymentByOrder(db: Database.Database, orderId: string): PaymentRow | undefined {
+async function findPaymentByOrder(db: Db, orderId: string): Promise<PaymentRow | undefined> {
   return db
     .prepare(
       `SELECT id, booking_id, provider, reference, amount
        FROM payments WHERE provider_order_id = ?
        ORDER BY id LIMIT 1`,
     )
-    .get(orderId) as PaymentRow | undefined;
+    .get<PaymentRow>(orderId);
 }
 
-function findPaymentByReference(db: Database.Database, reference: string): PaymentRow | undefined {
+async function findPaymentByReference(db: Db, reference: string): Promise<PaymentRow | undefined> {
   return db
     .prepare(
       "SELECT id, booking_id, provider, reference, amount FROM payments WHERE reference = ?",
     )
-    .get(reference) as PaymentRow | undefined;
+    .get<PaymentRow>(reference);
 }
 
-function findPaymentByProviderPaymentId(
-  db: Database.Database,
+async function findPaymentByProviderPaymentId(
+  db: Db,
   providerPaymentId: string,
-): PaymentRow | undefined {
+): Promise<PaymentRow | undefined> {
   return db
     .prepare(
       `SELECT id, booking_id, provider, reference, amount
        FROM payments WHERE provider_payment_id = ?
        ORDER BY id LIMIT 1`,
     )
-    .get(providerPaymentId) as PaymentRow | undefined;
+    .get<PaymentRow>(providerPaymentId);
 }
 
-function settleStripeSession(
-  db: Database.Database,
+async function settleStripeSession(
+  db: Db,
   entity: StripeCheckoutSessionEntity,
-): Result<{ handled: boolean; duplicate: boolean }> {
+): Promise<Result<{ handled: boolean; duplicate: boolean }>> {
   const sessionId =
     typeof entity.id === "string" && entity.id.startsWith("cs_") ? entity.id : null;
   const reference =
@@ -545,8 +549,8 @@ function settleStripeSession(
       : null) ?? metadataReference(entity.metadata);
 
   let match: PaymentRow | undefined;
-  if (sessionId) match = findPaymentByOrder(db, sessionId);
-  if (!match && reference) match = findPaymentByReference(db, reference);
+  if (sessionId) match = await findPaymentByOrder(db, sessionId);
+  if (!match && reference) match = await findPaymentByReference(db, reference);
   if (!match) return { ok: false, message: "That payment was not found." };
   if (match.provider !== STRIPE_PROVIDER) {
     return { ok: false, message: "That payment was not opened with Stripe." };
@@ -556,7 +560,7 @@ function settleStripeSession(
     return { ok: false, message: "The Stripe payment is not in INR." };
   }
 
-  const rows = groupRowsFor(db, match);
+  const rows = await groupRowsFor(db, match);
   const expectedPaise = rows.reduce((sum, row) => sum + row.amount, 0) * 100;
   if (typeof entity.amount_total === "number" && entity.amount_total !== expectedPaise) {
     return { ok: false, message: "The amount paid does not match the deposit due." };
@@ -567,11 +571,13 @@ function settleStripeSession(
   let duplicate = true;
   for (const row of rows) {
     if (intentId) {
-      db.prepare(
-        "UPDATE payments SET provider_payment_id = ? WHERE id = ? AND provider_payment_id IS NULL",
-      ).run(intentId, row.id);
+      await db
+        .prepare(
+          "UPDATE payments SET provider_payment_id = ? WHERE id = ? AND provider_payment_id IS NULL",
+        )
+        .run(intentId, row.id);
     }
-    const captured = handleWebhookEvent(db, {
+    const captured = await handleWebhookEvent(db, {
       type: "payment.succeeded",
       reference: row.reference,
     });
@@ -582,16 +588,16 @@ function settleStripeSession(
   return { ok: true, value: { handled: true, duplicate } };
 }
 
-function refundStripeCharge(
-  db: Database.Database,
+async function refundStripeCharge(
+  db: Db,
   entity: StripeChargeEntity,
-): Result<{ handled: boolean; duplicate: boolean }> {
+): Promise<Result<{ handled: boolean; duplicate: boolean }>> {
   const intentId = paymentIntentId(entity.payment_intent);
   const reference = metadataReference(entity.metadata);
 
   let match: PaymentRow | undefined;
-  if (intentId) match = findPaymentByProviderPaymentId(db, intentId);
-  if (!match && reference) match = findPaymentByReference(db, reference);
+  if (intentId) match = await findPaymentByProviderPaymentId(db, intentId);
+  if (!match && reference) match = await findPaymentByReference(db, reference);
   if (!match) return { ok: false, message: "That payment was not found." };
   if (match.provider !== STRIPE_PROVIDER) {
     return { ok: false, message: "That payment was not opened with Stripe." };
@@ -610,10 +616,10 @@ function refundStripeCharge(
     return { ok: false, message: "The Stripe charge is not refunded." };
   }
 
-  const rows = groupRowsFor(db, match);
+  const rows = await groupRowsFor(db, match);
   let duplicate = true;
   for (const row of rows) {
-    const result = handleWebhookEvent(db, {
+    const result = await handleWebhookEvent(db, {
       type: "payment.refunded",
       reference: row.reference,
     });
@@ -629,10 +635,10 @@ function refundStripeCharge(
  * Events this app does not act on return `handled: false` so the route can
  * acknowledge them with 200 and Stripe stops retrying.
  */
-export function applyStripeWebhook(
-  db: Database.Database,
+export async function applyStripeWebhook(
+  db: Db,
   payload: StripeWebhookPayload,
-): Result<{ handled: boolean; duplicate: boolean }> {
+): Promise<Result<{ handled: boolean; duplicate: boolean }>> {
   const event = typeof payload.type === "string" ? payload.type : "";
   if (!event) return { ok: false, message: "The webhook event is missing." };
 

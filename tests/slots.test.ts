@@ -11,7 +11,7 @@ import {
 const DATE = "2030-05-14";
 
 describe("lock keys", () => {
-  it("names a lock per venue, date and slot", () => {
+  it("names a lock per venue, date and slot", async () => {
     assert.deepEqual(slotLockKeys(7, DATE, ["morning", "evening"]), [
       `lock:7:${DATE}:morning`,
       `lock:7:${DATE}:evening`,

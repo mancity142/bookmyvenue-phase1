@@ -29,8 +29,8 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
     sort: one(params.sort) || "recommended",
   };
 
-  const venues = listVenues(filters);
-  const cities = getCities();
+  const venues = await listVenues(filters);
+  const cities = await getCities();
   const hasFilters = Boolean(
     filters.q || filters.city || filters.type || filters.capacity || filters.maxPrice || filters.amenity,
   );

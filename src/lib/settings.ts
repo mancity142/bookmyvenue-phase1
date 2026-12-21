@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 
 /**
  * Platform settings.
@@ -24,10 +24,8 @@ export const MAX_COMMISSION_BPS = 5000;
 export type CommissionParse = { ok: true; bps: number } | { ok: false; message: string };
 
 /** Reads the configured commission, falling back to the default when unset. */
-export function commissionBps(db: Database.Database): number {
-  const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(COMMISSION_KEY) as
-    | { value: string }
-    | undefined;
+export async function commissionBps(db: Db): Promise<number> {
+  const row = await db.prepare("SELECT value FROM settings WHERE key = ?").get<{ value: string }>(COMMISSION_KEY);
   if (!row) return DEFAULT_COMMISSION_BPS;
 
   const parsed = Number.parseInt(row.value, 10);
@@ -36,7 +34,7 @@ export function commissionBps(db: Database.Database): number {
 }
 
 /** Stores the commission. Rejects values an operator could not have meant. */
-export function setCommissionBps(db: Database.Database, bps: number): CommissionParse {
+export async function setCommissionBps(db: Db, bps: number): Promise<CommissionParse> {
   if (!Number.isInteger(bps) || bps < 0 || bps > MAX_COMMISSION_BPS) {
     return {
       ok: false,
@@ -44,7 +42,7 @@ export function setCommissionBps(db: Database.Database, bps: number): Commission
     };
   }
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
      ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
   ).run(COMMISSION_KEY, String(bps));

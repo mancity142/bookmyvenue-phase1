@@ -22,24 +22,30 @@ if (password.length < 8) {
   process.exit(1);
 }
 
-const db = openDb({ seedDemo: false });
-const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email) as
-  | { id: number }
-  | undefined;
+async function main() {
+  const db = await openDb({ seedDemo: false });
+  try {
+    const existing = await db
+      .prepare("SELECT id FROM users WHERE lower(email) = lower(?)")
+      .get<{ id: number }>(email);
 
-if (existing) {
-  db.prepare("UPDATE users SET role = 'admin', password_hash = ? WHERE id = ?").run(
-    hashPassword(password),
-    existing.id,
-  );
-  console.log(`Updated ${email}: admin role and a new password.`);
-} else {
-  db.prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'admin')").run(
-    name,
-    email,
-    hashPassword(password),
-  );
-  console.log(`Created admin ${email}.`);
+    if (existing) {
+      await db
+        .prepare("UPDATE users SET role = 'admin', password_hash = ? WHERE id = ?")
+        .run(hashPassword(password), existing.id);
+      console.log(`Updated ${email}: admin role and a new password.`);
+    } else {
+      await db
+        .prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'admin')")
+        .run(name, email, hashPassword(password));
+      console.log(`Created admin ${email}.`);
+    }
+  } finally {
+    await db.close();
+  }
 }
 
-db.close();
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+});

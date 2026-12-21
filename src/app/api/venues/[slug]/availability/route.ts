@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(request: Request, context: { params: Promise<{ slug: string }> }) {
   const { slug } = await context.params;
-  const venue = getVenueBySlug(slug);
+  const venue = await getVenueBySlug(slug);
   if (!venue || venue.status !== "approved") return errorJson("Venue not found.", 404);
 
   const url = new URL(request.url);
@@ -31,12 +31,12 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
     AVAILABILITY_TTL_SECONDS,
     async () => {
       const taken = new Set(
-        getBookedSlots(venue.id, date)
+        (await getBookedSlots(venue.id, date))
           .filter((row) => row.date === date)
           .map((row) => row.slot),
       );
       const closed = !venue.open_weekdays.includes(dateWeekday(date));
-      const blocked = Boolean(getBlockedDate(venue.id, date));
+      const blocked = Boolean(await getBlockedDate(venue.id, date));
 
       return {
         venue: {

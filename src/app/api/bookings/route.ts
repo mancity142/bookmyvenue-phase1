@@ -34,7 +34,7 @@ export async function GET(request: Request) {
     return errorJson("Only owners can list received bookings.", 403);
   }
 
-  const rows = wantsOwner ? getOwnerBookings(user.id) : getRenterBookings(user.id);
+  const rows = wantsOwner ? await getOwnerBookings(user.id) : await getRenterBookings(user.id);
   const groups = groupBookings(rows).map((group) => ({
     id: group.id,
     date: group.date,
@@ -94,8 +94,8 @@ export async function POST(request: Request) {
   const note = typeof payload.note === "string" ? payload.note : "";
 
   const hash = requestHash({ venueSlug, date, slots, guests, note });
-  const db = getDb();
-  const claim = claimIdempotencyKey(db, { key, userId: user.id, endpoint: ENDPOINT, hash });
+  const db = await getDb();
+  const claim = await claimIdempotencyKey(db, { key, userId: user.id, endpoint: ENDPOINT, hash });
 
   if (claim.state === "replay") {
     return json(JSON.parse(claim.body) as unknown, claim.statusCode, {
@@ -107,9 +107,9 @@ export async function POST(request: Request) {
   }
 
   try {
-    const venue = getVenueBySlug(venueSlug);
+    const venue = await getVenueBySlug(venueSlug);
     if (!venue || venue.status !== "approved") {
-      releaseIdempotencyKey(db, { key, userId: user.id });
+      await releaseIdempotencyKey(db, { key, userId: user.id });
       return errorJson("That venue is not available for booking.", 404);
     }
 
@@ -118,12 +118,12 @@ export async function POST(request: Request) {
       venue,
     );
     if (!validation.ok) {
-      releaseIdempotencyKey(db, { key, userId: user.id });
+      await releaseIdempotencyKey(db, { key, userId: user.id });
       return errorJson(validation.message, 422);
     }
 
-    if (isDateBlocked(db, venue.id, validation.value.date)) {
-      releaseIdempotencyKey(db, { key, userId: user.id });
+    if (await isDateBlocked(db, venue.id, validation.value.date)) {
+      await releaseIdempotencyKey(db, { key, userId: user.id });
       return errorJson(BLOCKED_DATE_MESSAGE, 422);
     }
 
@@ -142,7 +142,7 @@ export async function POST(request: Request) {
     );
 
     if (!created.ok) {
-      releaseIdempotencyKey(db, { key, userId: user.id });
+      await releaseIdempotencyKey(db, { key, userId: user.id });
       return errorJson(created.message, 409);
     }
 
@@ -162,7 +162,7 @@ export async function POST(request: Request) {
       venue: { id: venue.id, name: venue.name, slug: venue.slug },
     };
 
-    completeIdempotencyKey(db, {
+    await completeIdempotencyKey(db, {
       key,
       userId: user.id,
       statusCode: 201,
@@ -171,7 +171,7 @@ export async function POST(request: Request) {
 
     return json(response, 201);
   } catch (error) {
-    releaseIdempotencyKey(db, { key, userId: user.id });
+    await releaseIdempotencyKey(db, { key, userId: user.id });
     throw error;
   }
 }
