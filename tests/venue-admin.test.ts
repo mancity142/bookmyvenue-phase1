@@ -28,6 +28,7 @@ function details(overrides: Partial<VenueDetailsDraft> = {}): VenueDetailsDraft 
     capacity: 150,
     price: 45000,
     amenities: ["Free parking"],
+    openWeekdays: [0, 1, 2, 3, 4, 5, 6],
     ...overrides,
   };
 }
@@ -196,7 +197,7 @@ describe("editing a venue", () => {
       assert.ok(venue);
 
       const result = updateVenue(fixture.db, venue.id, fixture.maya, {
-        ...details({ amenities: ["Free parking", "Spa"] }),
+        ...details({ amenities: ["Free parking", "Spa"], openWeekdays: [1, 2, 3, 4, 5] }),
         image: null,
         latitude: 12.3,
         longitude: 76.6,
@@ -211,6 +212,7 @@ describe("editing a venue", () => {
       assert.equal(updated.price, 45000);
       assert.equal(updated.capacity, 150);
       assert.equal(updated.city, "Mysuru");
+      assert.deepEqual(updated.open_weekdays, [1, 2, 3, 4, 5]);
       assert.equal(updated.latitude, 12.3);
       assert.equal(updated.longitude, 76.6);
       // Unknown amenities are dropped, like on create.

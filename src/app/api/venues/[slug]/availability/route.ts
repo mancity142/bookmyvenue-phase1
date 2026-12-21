@@ -1,6 +1,6 @@
 import { errorJson, json } from "@/lib/api";
 import { SLOTS } from "@/lib/db";
-import { isCalendarDate } from "@/lib/rules";
+import { dateWeekday, isCalendarDate } from "@/lib/rules";
 import { getBlockedDate, getBookedSlots, getVenueBySlug } from "@/lib/queries";
 import {
   AVAILABILITY_TTL_SECONDS,
@@ -35,6 +35,7 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
           .filter((row) => row.date === date)
           .map((row) => row.slot),
       );
+      const closed = !venue.open_weekdays.includes(dateWeekday(date));
       const blocked = Boolean(getBlockedDate(venue.id, date));
 
       return {
@@ -47,13 +48,14 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
           longitude: venue.longitude,
         },
         date,
+        closed,
         blocked,
         slots: SLOTS.map((slot) => ({
           id: slot.id,
           label: slot.label,
           time: slot.time,
           price: venue.price,
-          available: !blocked && !taken.has(slot.id),
+          available: !closed && !blocked && !taken.has(slot.id),
         })),
       };
     },

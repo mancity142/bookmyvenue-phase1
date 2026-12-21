@@ -7,7 +7,7 @@ import {
   updateVenueAction,
 } from "@/app/actions";
 import { requireUser } from "@/lib/auth";
-import { AMENITIES, VENUE_TYPES } from "@/lib/db";
+import { AMENITIES, VENUE_TYPES, WEEKDAYS } from "@/lib/db";
 import { formatDate } from "@/lib/format";
 import { getVenueBlocks, getVenueById } from "@/lib/queries";
 
@@ -151,6 +151,26 @@ export default async function EditVenuePage({ params, searchParams }: Props) {
                 </label>
               ))}
             </div>
+          </div>
+
+          <div className="field">
+            <span>Open days</span>
+            <div className="checkbox-grid">
+              {WEEKDAYS.map((day) => (
+                <label className="checkbox" key={day.id}>
+                  <input
+                    type="checkbox"
+                    name="openWeekdays"
+                    value={day.id}
+                    defaultChecked={venue.open_weekdays.includes(day.id)}
+                  />
+                  {day.label}
+                </label>
+              ))}
+            </div>
+            <small className="muted">
+              Guests can only book on these weekdays. Choose at least one day.
+            </small>
           </div>
 
           <label className="field">
