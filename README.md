@@ -181,7 +181,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 231 tests in 54 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 239 tests in 55 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -225,6 +225,10 @@ so there is one implementation to keep honest:
   a stubbed HTTP call sends a due payout once, stores the transfer id, marks it paid for the
   owner studio and admin ledger, keeps a failed transfer pending with its error, records a
   missing account, refuses to run without credentials, and still settles locally with `demo`
+- RazorpayX payout webhooks parse the payout entity and its reason; `payout.failed`,
+  `payout.reversed` and `payout.rejected` reopen a paid payout so the next sweep retries, a
+  refunded booking's payout is cancelled instead, late events for an old transfer and manual
+  settlements are ignored, and `payout.processed` marks a pending payout paid once
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
 request and on `main`.
@@ -284,6 +288,7 @@ payouts (id, booking_id UNIQUE, owner_id → users, amount, status: pending|paid
          last_error — reason the last provider transfer failed)
 payout_accounts (user_id PK → users, method: bank|upi, holder_name, phone, account_number, ifsc,
                  upi_id, updated_at)
+payout_events (id, transfer_id, event, payout_id, outcome, created_at — payout webhook audit)
 settings (key PK, value, updated_at — the flat commission in basis points)
 payment_events (id, reference, type, duplicate, created_at — webhook delivery audit)
 idempotency_keys (key + user_id PK, endpoint, request_hash, status, response)
@@ -392,6 +397,7 @@ call returns the same reference, so a retried request never opens a second depos
 | `PAYOUT_PROVIDER` | no | `demo` (default, settles locally) or `razorpayx` (sends owner payout transfers) |
 | `RAZORPAYX_KEY_ID`, `RAZORPAYX_KEY_SECRET` | for RazorpayX payouts | RazorpayX API keys, used only on the server by `npm run payouts` |
 | `RAZORPAYX_ACCOUNT_NUMBER` | for RazorpayX payouts | Platform payout account number that funds the transfers |
+| `RAZORPAYX_WEBHOOK_SECRET` | for RazorpayX webhooks | Secret set on the payout webhook, used to check `X-Razorpay-Signature` |
 
 A generic PSP drives the same records by calling `POST /api/payments/webhook` with
 `X-Payment-Signature: <hmac-sha256 hex of the raw body>`:
@@ -501,6 +507,7 @@ npm run payouts    # send or settle payouts whose booking date has passed
 | `RAZORPAYX_KEY_ID` | for RazorpayX | RazorpayX API key id, used only on the server |
 | `RAZORPAYX_KEY_SECRET` | for RazorpayX | RazorpayX API key secret |
 | `RAZORPAYX_ACCOUNT_NUMBER` | for RazorpayX | Platform payout account that funds the transfers |
+| `RAZORPAYX_WEBHOOK_SECRET` | for RazorpayX webhooks | Signing secret of the webhook pointing at `/api/payouts/webhook` |
 
 - With `demo`, the sweep marks each due payout `paid` with a local `demo_payout_…` reference.
 - With `razorpayx`, each due payout is created through RazorpayX's Payouts API
@@ -512,9 +519,22 @@ npm run payouts    # send or settle payouts whose booking date has passed
 - A failed call (non-2xx, network error or a missing saved account) keeps the row `pending` and
   records the reason in `payouts.last_error`; the admin ledger shows it. The next run retries.
 - Missing RazorpayX settings stop `npm run payouts` with a clear error before any provider call.
-- A transfer is treated as sent once RazorpayX accepts it; RazorpayX payout status webhooks
-  (delayed failure or reversal) are not consumed yet. Manual **Mark paid** on `/admin` stays
-  available for bank/UPI transfers sent outside the sweep.
+- **Status webhooks.** In the RazorpayX dashboard, add
+  `https://<your-host>/api/payouts/webhook`, subscribe to `payout.processed`, `payout.failed`,
+  `payout.reversed` and `payout.rejected`, and set the signing secret as
+  `RAZORPAYX_WEBHOOK_SECRET`. `X-Razorpay-Signature` is checked against the HMAC-SHA256 of the
+  raw body before anything is read: a missing secret returns `503`, a bad signature `401`.
+  - `payout.processed` keeps (or marks) the payout `paid` with the transfer id.
+  - `payout.failed`, `payout.reversed` and `payout.rejected` reopen a paid payout to `pending`
+    with the reason in `payouts.last_error`, so the next `npm run payouts` retries. When the
+    guest deposit was already refunded (or the booking is cancelled, declined or expired), the
+    payout is `cancelled` with the reason recorded instead: the refund is kept and the owner
+    is not paid again for a refunded booking.
+  - Intermediate events and events for a transfer replaced by a retry are acknowledged and
+    ignored, so a late failure cannot reopen a newer transfer. Every handled payout delivery
+    is appended to `payout_events` with its outcome.
+- Manual **Mark paid** on `/admin` stays available for bank/UPI transfers sent outside the
+  sweep.
 
 ### Redis slot locks
 

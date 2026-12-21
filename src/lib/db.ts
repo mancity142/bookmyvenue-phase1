@@ -150,6 +150,18 @@ export function applySchema(db: Database.Database) {
 
     -- Operator-controlled platform settings, such as the flat commission percentage.
     -- Kept as key/value text so a new setting needs no migration.
+    -- Append-only audit of verified payout status webhooks, including ignored ones.
+    CREATE TABLE IF NOT EXISTS payout_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transfer_id TEXT NOT NULL,
+      event TEXT NOT NULL,
+      payout_id INTEGER,
+      outcome TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS payout_events_payout ON payout_events (payout_id, id);
+
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,

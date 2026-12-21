@@ -18,6 +18,7 @@ import type { PayoutAccount } from "./payouts";
  */
 export const RAZORPAYX_PROVIDER = "razorpayx";
 export const RAZORPAYX_API_BASE = "https://api.razorpay.com/v1";
+export const RAZORPAYX_WEBHOOK_HEADER = "x-razorpay-signature";
 
 export type RazorpayxCredentials = {
   keyId: string;
@@ -174,4 +175,63 @@ export async function createRazorpayxPayout(
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, message: `Could not reach the payout provider: ${message}` };
   }
+}
+
+/* --------------------------------------------------------------- webhooks */
+
+export type RazorpayxPayoutWebhookEvent = {
+  /** For example `payout.processed`, `payout.failed`, `payout.reversed`, `payout.rejected`. */
+  type: string;
+  /** Transfer id (`pout_…`) the event describes. */
+  transferId: string;
+  /** The `reference_id` we sent (`bmv-payout-<id>`), when RazorpayX echoes it back. */
+  referenceId: string | null;
+  /** Human-readable reason from `status_details.description` or `failure_reason`. */
+  reason: string | null;
+  status: string | null;
+};
+
+/**
+ * Reads a RazorpayX payout webhook body. Returns null when the body has no event name
+ * or no payout entity, so the route can acknowledge and ignore it.
+ */
+export function parseRazorpayxPayoutWebhook(payload: unknown): RazorpayxPayoutWebhookEvent | null {
+  if (!payload || typeof payload !== "object") return null;
+  const body = payload as {
+    event?: unknown;
+    payload?: { payout?: { entity?: unknown } };
+  };
+  const type = typeof body.event === "string" ? body.event.trim() : "";
+  const entity = body.payload?.payout?.entity;
+  if (!type || !entity || typeof entity !== "object") return null;
+
+  const record = entity as {
+    id?: unknown;
+    reference_id?: unknown;
+    status?: unknown;
+    failure_reason?: unknown;
+    status_details?: { description?: unknown; reason?: unknown };
+  };
+  const transferId = typeof record.id === "string" ? record.id.trim() : "";
+  if (!transferId) return null;
+
+  const description =
+    typeof record.status_details?.description === "string"
+      ? record.status_details.description.trim()
+      : "";
+  const failureReason =
+    typeof record.failure_reason === "string" ? record.failure_reason.trim() : "";
+  const reasonCode =
+    typeof record.status_details?.reason === "string" ? record.status_details.reason.trim() : "";
+
+  return {
+    type,
+    transferId,
+    referenceId:
+      typeof record.reference_id === "string" && record.reference_id.trim()
+        ? record.reference_id.trim()
+        : null,
+    reason: description || failureReason || reasonCode || null,
+    status: typeof record.status === "string" ? record.status.trim() : null,
+  };
 }

@@ -168,8 +168,21 @@ payment row.
   error or a missing saved account) keeps the row `pending` and records `payouts.last_error`,
   which the admin ledger shows. Only pending rows are selected, so a retry cannot pay twice.
   Other provider names report what is due and send nothing. Missing RazorpayX settings throw
-  before any provider call. RazorpayX payout status webhooks (delayed failure, reversal) are
-  not consumed yet.
+  before any provider call.
+- `POST /api/payouts/webhook` (in `src/app/api/payouts/webhook/route.ts`) receives RazorpayX
+  payout status events. `X-Razorpay-Signature` is checked against the HMAC-SHA256 of the raw
+  body with `RAZORPAYX_WEBHOOK_SECRET` (missing secret `503`, bad signature `401`).
+  `parseRazorpayxPayoutWebhook` in `src/lib/razorpayx.ts` reads the event name, transfer id,
+  `reference_id` and the reason from `status_details.description` or `failure_reason`.
+  `applyPayoutWebhook` in `src/lib/payouts.ts` matches the payout by its stored transfer id,
+  or by `bmv-payout-<id>` for a pending row with no reference (a lost sweep write).
+  `payout.processed` keeps or marks the row `paid`. `payout.failed`, `payout.reversed` and
+  `payout.rejected` reopen a paid row to `pending` with the reason in `last_error` and clear
+  the reference, so the next sweep sends a new transfer. When the booking is cancelled,
+  declined or expired, or its payment is refunded, the row becomes `cancelled` instead: the
+  guest refund is respected and the owner is not paid again for a refunded booking. A row
+  owned by a newer transfer (or settled manually) never matches a late event for an old
+  transfer. Every handled delivery is appended to `payout_events` with its outcome.
 - Owners save bank or UPI details in the owner studio; `validatePayoutAccount` checks the holder
   name, phone (10–15 digits, country code kept), account number (9–18 digits) and IFSC, or a UPI
   ID, and `savePayoutAccount` upserts one row per owner in `payout_accounts`.
@@ -290,6 +303,8 @@ payouts            id, booking_id UNIQUE → bookings, owner_id → users, amoun
                    last_error (reason the last provider transfer failed)
 payout_accounts    user_id PK → users, method: bank|upi, holder_name, phone,
                    account_number, ifsc, upi_id, updated_at
+payout_events      id, transfer_id, event, payout_id, outcome, created_at
+                   (append-only payout webhook audit)
 settings           key PK, value, updated_at (commission_bps holds the flat rate in basis points)
 payment_events     id, reference, type, duplicate, created_at (append-only delivery audit)
 idempotency_keys   key + user_id (PK), endpoint, request_hash, status, status_code, response
@@ -364,6 +379,7 @@ cities and coordinates are real places.
 | `PAYOUT_PROVIDER` | no | `demo` (default, settles locally) or `razorpayx` (sends owner payout transfers) |
 | `RAZORPAYX_KEY_ID`, `RAZORPAYX_KEY_SECRET` | for RazorpayX payouts | Create one payout transfer per due payout in `npm run payouts` |
 | `RAZORPAYX_ACCOUNT_NUMBER` | for RazorpayX payouts | Platform payout account number that funds the transfers |
+| `RAZORPAYX_WEBHOOK_SECRET` | for RazorpayX webhooks | Verify `X-Razorpay-Signature` on `POST /api/payouts/webhook` |
 | `S3_*` | no | Cover-photo uploads |
 | `GEOCODING_ENABLED` | no | `false` skips Nominatim when creating a listing |
 | `BOOKING_HOLD_HOURS` | no | How long a pending request holds its slots, in hours; defaults to `48` |
@@ -377,7 +393,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 231 tests over 54 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 239 tests over 55 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
@@ -391,7 +407,9 @@ the date again), recurring open weekdays (parsing, validation, rejecting request
 and full-day holds (expansion to three slots, clash with a single-slot hold, rollback), payout
 accounts (validation, upsert, ownership) and payout transfers (stubbed RazorpayX HTTP: payload,
 transfer id stored once, failure keeps the row pending with its error, missing account, missing
-credentials, demo and other providers).
+credentials, demo and other providers) and payout webhooks (payload parsing, failure and
+reversal reopening a payout for retry, refunded booking cancelling it instead, stale events and
+manual settlements ignored, processed marking paid once).
 
 Not covered automatically: a live Redis server (the adapter is unit-tested with a stub and the
 in-memory client; point `REDIS_URL` at Redis for an integration run), the public Nominatim endpoint,
