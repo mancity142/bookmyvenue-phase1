@@ -38,6 +38,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 - Get a notification the moment a guest requests a slot — in the owner studio inbox and
   through the delivery outbox
 - See live listings, pending requests, confirmed bookings and confirmed revenue at a glance
+- Save bank or UPI payout details; `npm run payouts` can send due payouts through RazorpayX
 
 **For moderators**
 
@@ -180,7 +181,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 223 tests in 52 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 231 tests in 54 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -220,6 +221,10 @@ so there is one implementation to keep honest:
 - A venue closed on a weekday rejects validation and booking attempts with a clear message and
   holds nothing; a full-day request expands to one group with a row for every slot, clashes with
   a single-slot hold and rolls the whole day back
+- Bank and UPI payout details are validated and saved once per owner; the RazorpayX sweep with
+  a stubbed HTTP call sends a due payout once, stores the transfer id, marks it paid for the
+  owner studio and admin ledger, keeps a failed transfer pending with its error, records a
+  missing account, refuses to run without credentials, and still settles locally with `demo`
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
 request and on `main`.
@@ -275,7 +280,10 @@ bookings (id, venue_id, renter_id, date, slot, guests, total, group_id, note,
 payments (id, booking_id UNIQUE, provider, reference UNIQUE, amount, status, paid_at,
           provider_order_id, provider_payment_id — hosted order/session and payment handles)
 payouts (id, booking_id UNIQUE, owner_id → users, amount, status: pending|paid|cancelled,
-         reference UNIQUE, paid_at, paid_by → users — the admin who settled a manual transfer)
+         reference UNIQUE, paid_at, paid_by → users — the admin who settled a manual transfer,
+         last_error — reason the last provider transfer failed)
+payout_accounts (user_id PK → users, method: bank|upi, holder_name, phone, account_number, ifsc,
+                 upi_id, updated_at)
 settings (key PK, value, updated_at — the flat commission in basis points)
 payment_events (id, reference, type, duplicate, created_at — webhook delivery audit)
 idempotency_keys (key + user_id PK, endpoint, request_hash, status, response)
@@ -381,6 +389,9 @@ call returns the same reference, so a retried request never opens a second depos
 | `STRIPE_SECRET_KEY` | for Stripe | Stripe secret key (`sk_live_…` or `sk_test_…`), used only on the server |
 | `STRIPE_WEBHOOK_SECRET` | for Stripe webhooks | Signing secret (`whsec_…`) of the Stripe webhook, used to check `Stripe-Signature` |
 | `APP_URL` | no | Public base URL for Stripe's return links; defaults to the request host |
+| `PAYOUT_PROVIDER` | no | `demo` (default, settles locally) or `razorpayx` (sends owner payout transfers) |
+| `RAZORPAYX_KEY_ID`, `RAZORPAYX_KEY_SECRET` | for RazorpayX payouts | RazorpayX API keys, used only on the server by `npm run payouts` |
+| `RAZORPAYX_ACCOUNT_NUMBER` | for RazorpayX payouts | Platform payout account number that funds the transfers |
 
 A generic PSP drives the same records by calling `POST /api/payments/webhook` with
 `X-Payment-Signature: <hmac-sha256 hex of the raw body>`:
@@ -424,8 +435,8 @@ group's first payment row. Reopening checkout reuses that order; it never opens 
    - Replays return `{ "received": true, "duplicate": true }` and change nothing. Every handled
      delivery is logged in `payment_events`.
 
-With `PAYMENT_PROVIDER=razorpay`, `npm run payouts` still only reports what is due. Owner payouts
-are settled by hand on `/admin` until a Razorpay payout API transfer is built.
+`PAYOUT_PROVIDER` sets how `npm run payouts` settles owner payouts; the default `demo` settles
+locally, while `razorpayx` sends transfers (see Owner payouts).
 
 ### Stripe
 
@@ -460,8 +471,8 @@ stays the default when `PAYMENT_PROVIDER` is unset.
    - Replays return `{ "received": true, "duplicate": true }` and change nothing. Every handled
      delivery is logged in `payment_events`.
 
-With `PAYMENT_PROVIDER=stripe`, `npm run payouts` still only reports what is due. Owner payouts
-are settled by hand on `/admin` until a payout API transfer is built.
+`PAYOUT_PROVIDER` sets how `npm run payouts` settles owner payouts; the default `demo` settles
+locally, while `razorpayx` sends transfers (see Owner payouts).
 
 ### Owner payouts
 
@@ -476,13 +487,34 @@ they were cut at. The admin ledger lists every booking with its deposit, commiss
 state, and its **Mark paid** button records a manual bank/UPI transfer with an optional reference
 (the `payouts.paid_by` column keeps the administrator's id). Marking twice is a no-op.
 
+Owners save bank or UPI payout details in the owner studio (**Payout details**). Details are
+validated on the server: holder name, phone with country code, bank account number (9–18 digits)
+and IFSC, or a UPI ID. One account is stored per owner in `payout_accounts`.
+
 ```bash
-npm run payouts    # settle payouts whose booking date has passed
+npm run payouts    # send or settle payouts whose booking date has passed
 ```
 
-With the `demo` provider the sweep marks the row `paid` with a local reference. Any other provider
-only reports what is due — the actual transfer still needs that PSP's payout API and a funded
-account.
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `PAYOUT_PROVIDER` | no | `demo` (default, settles locally) or `razorpayx` |
+| `RAZORPAYX_KEY_ID` | for RazorpayX | RazorpayX API key id, used only on the server |
+| `RAZORPAYX_KEY_SECRET` | for RazorpayX | RazorpayX API key secret |
+| `RAZORPAYX_ACCOUNT_NUMBER` | for RazorpayX | Platform payout account that funds the transfers |
+
+- With `demo`, the sweep marks each due payout `paid` with a local `demo_payout_…` reference.
+- With `razorpayx`, each due payout is created through RazorpayX's Payouts API
+  (`POST https://api.razorpay.com/v1/payouts`, HTTP Basic auth) for the payout amount in paise,
+  using the owner's saved bank account (IMPS) or UPI VPA. The request carries
+  `reference_id: bmv-payout-<payout id>`, and the returned transfer id (`pout_…`) is stored in
+  `payouts.reference`. The row becomes `paid`, which the owner studio and admin ledger both read.
+  A paid row is never picked again, so a retry cannot pay twice.
+- A failed call (non-2xx, network error or a missing saved account) keeps the row `pending` and
+  records the reason in `payouts.last_error`; the admin ledger shows it. The next run retries.
+- Missing RazorpayX settings stop `npm run payouts` with a clear error before any provider call.
+- A transfer is treated as sent once RazorpayX accepts it; RazorpayX payout status webhooks
+  (delayed failure or reversal) are not consumed yet. Manual **Mark paid** on `/admin` stays
+  available for bank/UPI transfers sent outside the sweep.
 
 ### Redis slot locks
 
@@ -610,10 +642,7 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Stripe adapter: hosted Checkout Session, signed webhook (capture and refund), demo fallback
 - [x] Owner venue editing and calendar blocks, rejecting bookings on blocked dates
 - [x] Recurring open weekdays and full-day holds (all three slots as one group)
-
-**Phase 2 candidates** — tracked as issues in this repository
-
-- Owner payout transfers through a payment provider's payout API (the ledger is shipped)
+- [x] Owner payout transfers through RazorpayX payouts with saved bank/UPI payout details
 
 ---
 

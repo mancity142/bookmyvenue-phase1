@@ -32,6 +32,8 @@ export type LedgerRow = {
   payout_status: PayoutStatus | null;
   payout_reference: string | null;
   payout_paid_at: string | null;
+  /** Reason the last provider transfer failed, while the payout is still pending. */
+  payout_last_error: string | null;
   /** Commission kept on this booking; `null` until a deposit is captured. */
   commission: number | null;
 };
@@ -43,7 +45,8 @@ const LEDGER_SELECT = `
          v.name AS venue_name, v.owner_id,
          o.name AS owner_name, r.name AS renter_name, r.email AS renter_email,
          po.id AS payout_id, po.amount AS payout_amount, po.status AS payout_status,
-         po.reference AS payout_reference, po.paid_at AS payout_paid_at
+         po.reference AS payout_reference, po.paid_at AS payout_paid_at,
+         po.last_error AS payout_last_error
   FROM bookings b
   JOIN venues v ON v.id = b.venue_id
   JOIN users o ON o.id = v.owner_id

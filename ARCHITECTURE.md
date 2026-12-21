@@ -157,9 +157,22 @@ payment row.
 - Capturing queues a `payouts` row for the venue (`payoutFor`, booking total minus the commission
   read from `settings` at that moment). Refunding cancels a pending row. An administrator settles a
   pending row by hand on `/admin` (`settlePayout`), which records the transfer reference and the
-  `paid_by` admin; submitting the same payout twice is a no-op. `settleDuePayouts` remains the demo
-  sweep for past events; real providers report what an operator must transfer through their payout
-  API (`npm run payouts`).
+  `paid_by` admin; submitting the same payout twice is a no-op.
+- `transferDuePayouts` in `src/lib/payouts.ts` is the payout sweep (`npm run payouts`).
+  `PAYOUT_PROVIDER` picks the channel: `demo` settles due rows locally through
+  `settleDuePayouts` with a `demo_payout_…` reference; `razorpayx` sends each due row through
+  `src/lib/razorpayx.ts` (`POST /v1/payouts`, HTTP Basic auth, amount in paise, the owner's
+  saved bank account as an IMPS bank account or UPI VPA, `reference_id` = `bmv-payout-<id>`).
+  A 2xx response stores the transfer id (`pout_…`) in `payouts.reference` and marks the row
+  `paid`; the owner studio and admin ledger both read that row. Any failure (non-2xx, network
+  error or a missing saved account) keeps the row `pending` and records `payouts.last_error`,
+  which the admin ledger shows. Only pending rows are selected, so a retry cannot pay twice.
+  Other provider names report what is due and send nothing. Missing RazorpayX settings throw
+  before any provider call. RazorpayX payout status webhooks (delayed failure, reversal) are
+  not consumed yet.
+- Owners save bank or UPI details in the owner studio; `validatePayoutAccount` checks the holder
+  name, phone (10–15 digits, country code kept), account number (9–18 digits) and IFSC, or a UPI
+  ID, and `savePayoutAccount` upserts one row per owner in `payout_accounts`.
 - The commission is stored in `settings` as integer basis points (1000 = 10%), set from the admin
   page and capped at 50%. Because the rate is read at capture, changing it never rewrites a payout
   that was already queued; `src/lib/ledger.ts` reports the split from the stored payout row rather
@@ -273,7 +286,10 @@ payments           id, booking_id UNIQUE → bookings, provider, reference UNIQU
                    handles: Razorpay order/payment ids, Stripe session/PaymentIntent ids)
 payouts            id, booking_id UNIQUE → bookings, owner_id → users, amount,
                    status: pending|paid|cancelled, reference UNIQUE, paid_at,
-                   paid_by → users (admin who settled a manual transfer)
+                   paid_by → users (admin who settled a manual transfer),
+                   last_error (reason the last provider transfer failed)
+payout_accounts    user_id PK → users, method: bank|upi, holder_name, phone,
+                   account_number, ifsc, upi_id, updated_at
 settings           key PK, value, updated_at (commission_bps holds the flat rate in basis points)
 payment_events     id, reference, type, duplicate, created_at (append-only delivery audit)
 idempotency_keys   key + user_id (PK), endpoint, request_hash, status, status_code, response
@@ -345,6 +361,9 @@ cities and coordinates are real places.
 | `RAZORPAY_WEBHOOK_SECRET` | for Razorpay webhooks | Verify `X-Razorpay-Signature` on `POST /api/payments/webhook` |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | for Stripe | Create one Checkout Session per deposit group; verify `Stripe-Signature` on `POST /api/payments/webhook` |
 | `APP_URL` | no | Public base URL for Stripe's return links; defaults to the request host |
+| `PAYOUT_PROVIDER` | no | `demo` (default, settles locally) or `razorpayx` (sends owner payout transfers) |
+| `RAZORPAYX_KEY_ID`, `RAZORPAYX_KEY_SECRET` | for RazorpayX payouts | Create one payout transfer per due payout in `npm run payouts` |
+| `RAZORPAYX_ACCOUNT_NUMBER` | for RazorpayX payouts | Platform payout account number that funds the transfers |
 | `S3_*` | no | Cover-photo uploads |
 | `GEOCODING_ENABLED` | no | `false` skips Nominatim when creating a listing |
 | `BOOKING_HOLD_HOURS` | no | How long a pending request holds its slots, in hours; defaults to `48` |
@@ -358,7 +377,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 223 tests over 52 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 231 tests over 54 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
@@ -369,7 +388,10 @@ only, per-user read state, once-only delivery, retries and the attempt limit, bo
 Resend and WhatsApp transports with a stubbed HTTP call, WhatsApp number validation), and venue
 administration (listing edits, ownership checks, calendar blocks rejecting requests and freeing
 the date again), recurring open weekdays (parsing, validation, rejecting requests on closed days)
-and full-day holds (expansion to three slots, clash with a single-slot hold, rollback).
+and full-day holds (expansion to three slots, clash with a single-slot hold, rollback), payout
+accounts (validation, upsert, ownership) and payout transfers (stubbed RazorpayX HTTP: payload,
+transfer id stored once, failure keeps the row pending with its error, missing account, missing
+credentials, demo and other providers).
 
 Not covered automatically: a live Redis server (the adapter is unit-tested with a stub and the
 in-memory client; point `REDIS_URL` at Redis for an integration run), the public Nominatim endpoint,

@@ -1,18 +1,23 @@
 import { getDb } from "../src/lib/db";
-import { settleDuePayouts } from "../src/lib/payouts";
-import { paymentProviderName } from "../src/lib/payments";
+import { payoutProviderName, transferDuePayouts } from "../src/lib/payouts";
 
 /**
- * One sweep for a scheduler. Payouts become due once the booking date has passed;
- * the demo provider settles them locally, while any other provider reports what
- * an operator still has to transfer through its payout API.
+ * One sweep for a scheduler. Payouts become due once the booking date has passed.
+ * With `PAYOUT_PROVIDER=demo` (the default) they settle locally; with
+ * `PAYOUT_PROVIDER=razorpayx` each due payout is sent through the RazorpayX Payouts
+ * API and a failed transfer stays pending with its error recorded.
  */
-const provider = paymentProviderName();
-const sweep = settleDuePayouts(getDb(), { provider });
+async function main() {
+  const provider = payoutProviderName();
+  const summary = await transferDuePayouts(getDb(), {});
 
-console.log(
-  provider === "demo"
-    ? `Provider: demo. Due: ${sweep.due}. Settled: ${sweep.settled}.`
-    : `Provider: ${provider}. Due: ${sweep.due}. Settled locally: ${sweep.settled}. ` +
-        "Transfers must be made through the provider's payout API.",
-);
+  console.log(
+    `Provider: ${provider}. Due: ${summary.due}. Sent: ${summary.sent}. ` +
+      `Failed: ${summary.failed}. Skipped: ${summary.skipped}.`,
+  );
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+});

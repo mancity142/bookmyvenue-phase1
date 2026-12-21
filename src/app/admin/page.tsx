@@ -188,8 +188,10 @@ export default async function AdminPage({ searchParams }: Props) {
           </span>
         </div>
         <p className="small muted" style={{ marginTop: "-0.3rem" }}>
-          Every reservation with its deposit, the commission split and the payout state. Marking a
-          payout complete records who settled it; the money moves by bank or UPI outside this page.
+          Every reservation with its deposit, the commission split and the payout state. With
+          `PAYOUT_PROVIDER=razorpayx`, `npm run payouts` sends due payouts to the owner's saved
+          bank or UPI details and records the transfer id; a failed transfer stays pending with
+          its error. Marking a payout complete records a manual bank/UPI transfer and who settled it.
         </p>
 
         {ledger.length === 0 ? (
@@ -256,6 +258,9 @@ export default async function AdminPage({ searchParams }: Props) {
                             <div className="small muted">{payoutLabel(row.payout_status)}</div>
                             {row.payout_reference && (
                               <div className="small muted">{row.payout_reference}</div>
+                            )}
+                            {row.payout_status === "pending" && row.payout_last_error && (
+                              <div className="small muted">{row.payout_last_error}</div>
                             )}
                           </>
                         )}
