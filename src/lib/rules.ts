@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
-import { SLOTS } from "./db";
+import { AMENITIES, SLOTS, VENUE_TYPES } from "./db";
 import { expireStaleHolds, holdExpiresAt, holdWindowHours } from "./expiry";
 import { notifyBookingRequest } from "./notifications";
 import { openDepositOnConfirmation, refundPayment } from "./payments";
@@ -120,6 +120,10 @@ export function createBookingRequest(
   // A stale hold must not block the slot this request is asking for.
   expireStaleHolds(db);
 
+  if (isDateBlocked(db, booking.venueId, booking.date)) {
+    return invalid(BLOCKED_DATE_MESSAGE);
+  }
+
   if (findSlotClash(db, booking.venueId, booking.date, booking.slot)) {
     return invalid("That slot was just taken. Please pick another one.");
   }
@@ -221,6 +225,10 @@ export async function createBookingGroup(
 
   // Free holds that ran out before deciding whether these slots are still taken.
   expireStaleHolds(db);
+
+  if (isDateBlocked(db, input.venueId, input.date)) {
+    return invalid(BLOCKED_DATE_MESSAGE);
+  }
 
   for (const slot of slots) {
     if (findSlotClash(db, input.venueId, input.date, slot)) {
@@ -391,6 +399,160 @@ export function respondToBooking(
 }
 
 /* ---------------------------------------------------------------- listings */
+
+export const BLOCKED_DATE_MESSAGE =
+  "That date is blocked by the venue owner. Pick another date.";
+
+/** True when the owner keeps this whole date off the calendar. */
+export function isDateBlocked(db: Database.Database, venueId: number, date: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM venue_blocks WHERE venue_id = ? AND date = ?").get(venueId, date),
+  );
+}
+
+function ownsVenue(db: Database.Database, venueId: number, ownerId: number): boolean {
+  const row = db.prepare("SELECT owner_id FROM venues WHERE id = ?").get(venueId) as
+    | { owner_id: number }
+    | undefined;
+  return Boolean(row && row.owner_id === ownerId);
+}
+
+/** Blocks one whole date for a venue. Blocking the same date again updates the reason. */
+export function blockVenueDate(
+  db: Database.Database,
+  venueId: number,
+  ownerId: number,
+  input: { date: string; reason?: string },
+  now: Date = new Date(),
+): Result<{ date: string }> {
+  if (!ownsVenue(db, venueId, ownerId)) return invalid("That venue was not found.");
+  if (!isCalendarDate(input.date) || input.date < todayDate(now)) {
+    return invalid("Choose today or a future date to block.");
+  }
+
+  const reason = (input.reason ?? "").trim().slice(0, 160);
+  db.prepare(
+    `INSERT INTO venue_blocks (venue_id, date, reason) VALUES (?, ?, ?)
+     ON CONFLICT (venue_id, date) DO UPDATE SET reason = excluded.reason`,
+  ).run(venueId, input.date, reason);
+  return { ok: true, value: { date: input.date } };
+}
+
+/** Removes a block, so guests can book the date again. */
+export function unblockVenueDate(
+  db: Database.Database,
+  venueId: number,
+  ownerId: number,
+  date: string,
+): Result<null> {
+  if (!ownsVenue(db, venueId, ownerId)) return invalid("That venue was not found.");
+  if (!isCalendarDate(date)) return invalid("Choose a valid date.");
+
+  const removed = db
+    .prepare("DELETE FROM venue_blocks WHERE venue_id = ? AND date = ?")
+    .run(venueId, date);
+  if (removed.changes === 0) return invalid("That date is not blocked.");
+  return { ok: true, value: null };
+}
+
+export type VenueDetailsDraft = {
+  name: string;
+  tagline: string;
+  description: string;
+  type: string;
+  city: string;
+  address: string;
+  capacity: number;
+  price: number;
+  amenities: unknown[];
+};
+
+export type VenueDetails = Omit<VenueDetailsDraft, "amenities"> & { amenities: string[] };
+
+/** The listing fields a new or edited venue must satisfy. */
+export function validateVenueDetails(draft: VenueDetailsDraft): Result<VenueDetails> {
+  if (draft.name.length < 3) return invalid("Give your venue a name of at least 3 characters.");
+  if (draft.tagline.length < 8) return invalid("Add a one-line tagline (at least 8 characters).");
+  if (draft.description.length < 40) {
+    return invalid("Describe the space in at least 40 characters.");
+  }
+  if (!VENUE_TYPES.includes(draft.type as (typeof VENUE_TYPES)[number])) {
+    return invalid("Choose a venue type.");
+  }
+  if (!draft.city) return invalid("Enter the city.");
+  if (draft.address.length < 8) return invalid("Enter a full address so guests can find you.");
+  if (!Number.isFinite(draft.capacity) || draft.capacity < 1 || draft.capacity > 5000) {
+    return invalid("Capacity must be between 1 and 5000.");
+  }
+  if (!Number.isFinite(draft.price) || draft.price < 500) {
+    return invalid("Price per slot must be at least ₹500.");
+  }
+
+  const amenities = draft.amenities
+    .filter((value): value is string => typeof value === "string")
+    .filter((value) => AMENITIES.includes(value as (typeof AMENITIES)[number]));
+
+  return {
+    ok: true,
+    value: {
+      ...draft,
+      capacity: Math.round(draft.capacity),
+      price: Math.round(draft.price),
+      amenities,
+    },
+  };
+}
+
+export type VenueUpdate = VenueDetailsDraft & {
+  /** A new cover photo URL; null or omitted keeps the current one. */
+  image?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+};
+
+/**
+ * Updates a listing for the owner who owns it. The slug never changes, so shared
+ * links keep working, and the moderation status stays as it is.
+ */
+export function updateVenue(
+  db: Database.Database,
+  venueId: number,
+  ownerId: number,
+  draft: VenueUpdate,
+): Result<{ slug: string }> {
+  const venue = db
+    .prepare("SELECT id, owner_id, slug FROM venues WHERE id = ?")
+    .get(venueId) as { id: number; owner_id: number; slug: string } | undefined;
+  if (!venue || venue.owner_id !== ownerId) return invalid("That venue was not found.");
+
+  const valid = validateVenueDetails(draft);
+  if (!valid.ok) return invalid(valid.message);
+  const details = valid.value;
+
+  db.prepare(
+    `UPDATE venues SET name = ?, tagline = ?, description = ?, type = ?, city = ?, address = ?,
+                       capacity = ?, price_per_slot = ?, amenities = ?, image = COALESCE(?, image),
+                       latitude = ?, longitude = ?
+     WHERE id = ? AND owner_id = ?`,
+  ).run(
+    details.name,
+    details.tagline,
+    details.description,
+    details.type,
+    details.city,
+    details.address,
+    details.capacity,
+    details.price,
+    JSON.stringify(details.amenities),
+    draft.image ?? null,
+    draft.latitude ?? null,
+    draft.longitude ?? null,
+    venueId,
+    ownerId,
+  );
+
+  return { ok: true, value: { slug: venue.slug } };
+}
 
 export type VenueViewer = { id: number; role: string } | null;
 

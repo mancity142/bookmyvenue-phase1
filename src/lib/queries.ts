@@ -283,6 +283,38 @@ export function getBookedSlots(venueId: number, fromDate: string) {
     .all(venueId, fromDate) as { date: string; slot: string }[];
 }
 
+export type VenueBlock = {
+  id: number;
+  venue_id: number;
+  date: string;
+  reason: string;
+  created_at: string;
+};
+
+/** Whole dates an owner keeps off the calendar, soonest first. */
+export function getVenueBlocks(
+  venueId: number,
+  fromDate?: string,
+  database?: Database.Database,
+): VenueBlock[] {
+  const filter = fromDate ? " AND date >= ?" : "";
+  const params: (number | string)[] = fromDate ? [venueId, fromDate] : [venueId];
+  return (database ?? getDb())
+    .prepare(`SELECT * FROM venue_blocks WHERE venue_id = ?${filter} ORDER BY date ASC`)
+    .all(...params) as VenueBlock[];
+}
+
+export function getBlockedDate(
+  venueId: number,
+  date: string,
+  database?: Database.Database,
+): VenueBlock | null {
+  const row = (database ?? getDb())
+    .prepare("SELECT * FROM venue_blocks WHERE venue_id = ? AND date = ?")
+    .get(venueId, date) as VenueBlock | undefined;
+  return row ?? null;
+}
+
 export function getReviews(venueId: number) {
   return getDb()
     .prepare(

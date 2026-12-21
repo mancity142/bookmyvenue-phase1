@@ -298,6 +298,20 @@ export default async function OwnerPage({ searchParams }: Props) {
                       View
                     </Link>
                   </div>
+                  <div className="row" style={{ gap: "0.5rem", marginTop: "0.7rem" }}>
+                    <Link
+                      href={`/owner/venues/${venue.id}/edit`}
+                      className="button button--ghost button--small"
+                    >
+                      Edit
+                    </Link>
+                    <Link
+                      href={`/owner/venues/${venue.id}/edit#calendar`}
+                      className="button button--ghost button--small"
+                    >
+                      Block dates
+                    </Link>
+                  </div>
                 </div>
               </article>
             ))}

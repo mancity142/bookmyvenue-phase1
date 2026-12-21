@@ -5,7 +5,7 @@ import { createBookingAction, reviewAction } from "@/app/actions";
 import { getCurrentUser } from "@/lib/auth";
 import { SLOTS } from "@/lib/db";
 import { formatDate, formatPrice, formatShortDate, initials, slotTime } from "@/lib/format";
-import { getBookedSlots, getReviews, getVenueBySlug } from "@/lib/queries";
+import { getBookedSlots, getReviews, getVenueBlocks, getVenueBySlug } from "@/lib/queries";
 import { canViewVenue } from "@/lib/rules";
 import { osmEmbedUrl, osmLink } from "@/lib/geo";
 
@@ -50,6 +50,7 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
   const today = new Date().toISOString().slice(0, 10);
   const booked = getBookedSlots(venue.id, today);
   const taken = new Set(booked.map((row) => `${row.date}|${row.slot}`));
+  const blockedDates = new Set(getVenueBlocks(venue.id, today).map((block) => block.date));
   const reviews = getReviews(venue.id);
   const days = nextDays(7);
   const error = one(query.error);
@@ -194,11 +195,12 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
                     <tr key={day}>
                       <td className="nowrap">{formatShortDate(day)}</td>
                       {SLOTS.map((slot) => {
-                        const isTaken = taken.has(`${day}|${slot.id}`);
+                        const blocked = blockedDates.has(day);
+                        const isTaken = blocked || taken.has(`${day}|${slot.id}`);
                         return (
                           <td key={slot.id}>
                             <span className={`badge ${isTaken ? "badge--cancelled" : "badge--confirmed"}`}>
-                              {isTaken ? "Booked" : "Open"}
+                              {blocked ? "Blocked" : isTaken ? "Booked" : "Open"}
                             </span>
                           </td>
                         );

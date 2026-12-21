@@ -179,6 +179,20 @@ export function applySchema(db: Database.Database) {
       ON notifications (user_id) WHERE read_at IS NULL;
     CREATE INDEX IF NOT EXISTS notifications_outbox ON notifications (status, id);
 
+    -- Calendar blocks: an owner keeps a whole date off the calendar. Stored apart from
+    -- bookings, so the live-slot unique index is not touched and a block never looks
+    -- like a guest hold.
+    CREATE TABLE IF NOT EXISTS venue_blocks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (venue_id, date)
+    );
+
+    CREATE INDEX IF NOT EXISTS venue_blocks_date ON venue_blocks (venue_id, date);
+
     CREATE TABLE IF NOT EXISTS reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
