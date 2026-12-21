@@ -4,17 +4,21 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { authenticate, createSession, destroySession, getCurrentUser, homeFor, type Role } from "@/lib/auth";
 import { payDeposit } from "@/lib/checkout";
-import { AMENITIES, getDb, VENUE_TYPES } from "@/lib/db";
+import { getDb } from "@/lib/db";
 import { hashPassword } from "@/lib/password";
 import { getVenueById } from "@/lib/queries";
 import {
+  blockVenueDate,
   cancelBooking,
   createBookingGroup,
   emailTaken,
   respondToBooking,
   safeNextPath,
+  unblockVenueDate,
+  updateVenue,
   validateRegistration,
   validateSlotBooking,
+  validateVenueDetails,
 } from "@/lib/rules";
 import { cityCentre, geocodeVenueAddress } from "@/lib/geo";
 import { markAllNotificationsRead, setWhatsappPhone } from "@/lib/notifications";
@@ -201,12 +205,12 @@ const FALLBACK_IMAGES: Record<string, string> = {
   "Outdoor lawn": "/venues/garden-lawn.jpg",
 };
 
-async function saveUpload(file: File | null): Promise<string | null> {
+async function saveUpload(file: File | null, failPath: string): Promise<string | null> {
   if (!file || file.size === 0) return null;
 
   const uploaded = await uploadVenuePhoto(file);
   if (uploaded && !uploaded.ok) {
-    fail("/owner/venues/new", uploaded.message);
+    fail(failPath, uploaded.message);
   }
   return uploaded?.url ?? null;
 }
@@ -215,37 +219,29 @@ export async function createVenueAction(form: FormData) {
   const user = await getCurrentUser();
   if (!user || user.role !== "owner") redirect("/login?next=/owner/venues/new");
 
-  const name = text(form, "name");
-  const tagline = text(form, "tagline");
-  const description = text(form, "description");
-  const type = text(form, "type");
-  const city = text(form, "city");
-  const address = text(form, "address");
-  const capacity = Number(text(form, "capacity"));
-  const price = Number(text(form, "price"));
+  const validation = validateVenueDetails({
+    name: text(form, "name"),
+    tagline: text(form, "tagline"),
+    description: text(form, "description"),
+    type: text(form, "type"),
+    city: text(form, "city"),
+    address: text(form, "address"),
+    capacity: Number(text(form, "capacity")),
+    price: Number(text(form, "price")),
+    amenities: form.getAll("amenities"),
+  });
+  if (!validation.ok) fail("/owner/venues/new", validation.message);
+  const details = validation.value;
 
-  if (name.length < 3) fail("/owner/venues/new", "Give your venue a name of at least 3 characters.");
-  if (tagline.length < 8) fail("/owner/venues/new", "Add a one-line tagline (at least 8 characters).");
-  if (description.length < 40) fail("/owner/venues/new", "Describe the space in at least 40 characters.");
-  if (!VENUE_TYPES.includes(type as (typeof VENUE_TYPES)[number])) fail("/owner/venues/new", "Choose a venue type.");
-  if (!city) fail("/owner/venues/new", "Enter the city.");
-  if (address.length < 8) fail("/owner/venues/new", "Enter a full address so guests can find you.");
-  if (!Number.isFinite(capacity) || capacity < 1 || capacity > 5000) fail("/owner/venues/new", "Capacity must be between 1 and 5000.");
-  if (!Number.isFinite(price) || price < 500) fail("/owner/venues/new", "Price per slot must be at least ₹500.");
-
-  const amenities = form
-    .getAll("amenities")
-    .filter((value): value is string => typeof value === "string")
-    .filter((value) => AMENITIES.includes(value as (typeof AMENITIES)[number]));
-
-  const uploaded = await saveUpload(form.get("photo") as File | null);
-  const image = uploaded ?? FALLBACK_IMAGES[type] ?? "/venues/community-hall.jpg";
+  const uploaded = await saveUpload(form.get("photo") as File | null, "/owner/venues/new");
+  const image = uploaded ?? FALLBACK_IMAGES[details.type] ?? "/venues/community-hall.jpg";
 
   // Best-effort geocoding; a listing never fails because the map service is down.
-  const point = (await geocodeVenueAddress({ address, city })) ?? cityCentre(city);
+  const point = (await geocodeVenueAddress({ address: details.address, city: details.city })) ??
+    cityCentre(details.city);
 
   const db = getDb();
-  let slug = slugify(name);
+  let slug = slugify(details.name);
   const taken = db.prepare("SELECT 1 FROM venues WHERE slug = ?");
   let suffix = 2;
   const base = slug;
@@ -260,15 +256,15 @@ export async function createVenueAction(form: FormData) {
   ).run(
     user.id,
     slug,
-    name,
-    tagline,
-    description,
-    type,
-    city,
-    address,
-    Math.round(capacity),
-    Math.round(price),
-    JSON.stringify(amenities),
+    details.name,
+    details.tagline,
+    details.description,
+    details.type,
+    details.city,
+    details.address,
+    details.capacity,
+    details.price,
+    JSON.stringify(details.amenities),
     image,
     point?.latitude ?? null,
     point?.longitude ?? null,
@@ -277,6 +273,96 @@ export async function createVenueAction(form: FormData) {
   revalidatePath("/owner");
   revalidatePath("/admin");
   redirect("/owner?submitted=1");
+}
+
+/** Saves an owner's changes to their own listing. Only the owning owner can edit it. */
+export async function updateVenueAction(form: FormData) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== "owner") redirect("/login?next=/owner");
+
+  const venueId = Number(text(form, "venueId"));
+  const existing = getVenueById(venueId);
+  if (!existing || existing.owner_id !== user.id) {
+    fail("/owner", "That venue was not found.");
+  }
+  const path = `/owner/venues/${venueId}/edit`;
+
+  const city = text(form, "city");
+  const address = text(form, "address");
+  const moved = city !== existing.city || address !== existing.address;
+  // Best-effort geocoding, as on create; an unchanged address keeps its point.
+  const point = moved
+    ? (await geocodeVenueAddress({ address, city })) ?? cityCentre(city)
+    : existing.latitude !== null && existing.longitude !== null
+      ? { latitude: existing.latitude, longitude: existing.longitude }
+      : null;
+
+  const uploaded = await saveUpload(form.get("photo") as File | null, path);
+  const result = updateVenue(getDb(), venueId, user.id, {
+    name: text(form, "name"),
+    tagline: text(form, "tagline"),
+    description: text(form, "description"),
+    type: text(form, "type"),
+    city,
+    address,
+    capacity: Number(text(form, "capacity")),
+    price: Number(text(form, "price")),
+    amenities: form.getAll("amenities"),
+    image: uploaded,
+    latitude: point?.latitude ?? null,
+    longitude: point?.longitude ?? null,
+  });
+  if (!result.ok) fail(path, result.message);
+
+  revalidatePath("/owner");
+  revalidatePath("/venues");
+  revalidatePath(`/venues/${result.value.slug}`);
+  redirect(`${path}?saved=1`);
+}
+
+/** Blocks one whole date on an owner's own calendar. */
+export async function blockVenueDateAction(form: FormData) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== "owner") redirect("/login?next=/owner");
+
+  const venueId = Number(text(form, "venueId"));
+  const existing = getVenueById(venueId);
+  if (!existing || existing.owner_id !== user.id) {
+    fail("/owner", "That venue was not found.");
+  }
+  const path = `/owner/venues/${venueId}/edit`;
+  const date = text(form, "date");
+  const result = blockVenueDate(getDb(), venueId, user.id, {
+    date,
+    reason: text(form, "reason"),
+  });
+  if (!result.ok) fail(path, result.message);
+
+  await slotLocker().forget(availabilityKey(venueId, date));
+  revalidatePath("/owner");
+  revalidatePath(path);
+  redirect(`${path}?blocked=1#calendar`);
+}
+
+/** Removes a calendar block, so guests can book the date again. */
+export async function unblockVenueDateAction(form: FormData) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== "owner") redirect("/login?next=/owner");
+
+  const venueId = Number(text(form, "venueId"));
+  const existing = getVenueById(venueId);
+  if (!existing || existing.owner_id !== user.id) {
+    fail("/owner", "That venue was not found.");
+  }
+  const path = `/owner/venues/${venueId}/edit`;
+  const date = text(form, "date");
+  const result = unblockVenueDate(getDb(), venueId, user.id, date);
+  if (!result.ok) fail(path, result.message);
+
+  await slotLocker().forget(availabilityKey(venueId, date));
+  revalidatePath("/owner");
+  revalidatePath(path);
+  redirect(`${path}?unblocked=1#calendar`);
 }
 
 export async function moderateVenueAction(form: FormData) {

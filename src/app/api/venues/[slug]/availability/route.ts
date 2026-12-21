@@ -1,7 +1,7 @@
 import { errorJson, json } from "@/lib/api";
 import { SLOTS } from "@/lib/db";
 import { isCalendarDate } from "@/lib/rules";
-import { getBookedSlots, getVenueBySlug } from "@/lib/queries";
+import { getBlockedDate, getBookedSlots, getVenueBySlug } from "@/lib/queries";
 import {
   AVAILABILITY_TTL_SECONDS,
   availabilityKey,
@@ -35,6 +35,7 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
           .filter((row) => row.date === date)
           .map((row) => row.slot),
       );
+      const blocked = Boolean(getBlockedDate(venue.id, date));
 
       return {
         venue: {
@@ -46,12 +47,13 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
           longitude: venue.longitude,
         },
         date,
+        blocked,
         slots: SLOTS.map((slot) => ({
           id: slot.id,
           label: slot.label,
           time: slot.time,
           price: venue.price,
-          available: !taken.has(slot.id),
+          available: !blocked && !taken.has(slot.id),
         })),
       };
     },

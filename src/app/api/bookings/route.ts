@@ -15,7 +15,7 @@ import {
   getVenueBySlug,
   groupBookings,
 } from "@/lib/queries";
-import { createBookingGroup, validateSlotBooking } from "@/lib/rules";
+import { BLOCKED_DATE_MESSAGE, createBookingGroup, isDateBlocked, validateSlotBooking } from "@/lib/rules";
 import { availabilityKey, slotLocker } from "@/lib/slots";
 
 export const dynamic = "force-dynamic";
@@ -120,6 +120,11 @@ export async function POST(request: Request) {
     if (!validation.ok) {
       releaseIdempotencyKey(db, { key, userId: user.id });
       return errorJson(validation.message, 422);
+    }
+
+    if (isDateBlocked(db, venue.id, validation.value.date)) {
+      releaseIdempotencyKey(db, { key, userId: user.id });
+      return errorJson(BLOCKED_DATE_MESSAGE, 422);
     }
 
     const created = await createBookingGroup(

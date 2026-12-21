@@ -30,6 +30,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 **For venue owners**
 
 - Publish a listing with photos, description, capacity, price and amenities
+- Edit a listing after publishing and block whole dates on the calendar
 - Every new listing enters a moderation queue before it appears in search
 - Accept or decline a whole multi-slot request; confirmed bookings block those slots
 - Get a notification the moment a guest requests a slot — in the owner studio inbox and
@@ -57,6 +58,8 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 | An unanswered request holds its slots only for a window (48h by default), then expires and frees them | `src/lib/expiry.ts` |
 | Retrying `POST /api/bookings` with the same `Idempotency-Key` returns the original booking | `src/lib/idempotency.ts` |
 | Concurrent requests for a slot are serialised by a Redis lock before the insert | `src/lib/slots.ts` |
+| A date blocked by the owner rejects new requests | `blockVenueDate`, `createBookingGroup`, `POST /api/bookings` |
+| Only the owning owner can edit a listing or block dates on it | `updateVenue`, `blockVenueDate`, `unblockVenueDate` |
 
 Server actions and the JSON API both call the same rule functions, so all of the above runs on the
 server — the UI never decides permissions, and neither entry point can drift from the other.
@@ -173,7 +176,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 209 tests in 47 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 216 tests in 50 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -207,6 +210,9 @@ so there is one implementation to keep honest:
   types, capped at 50%, and applied when a deposit is captured so a later rate change never
   rewrites an existing payout; the admin ledger shows the split, totals the commission and marks
   a manual payout complete once, with its transfer reference
+- An owner edits only their own venue (name, price, capacity, amenities, photo) and blocks
+  dates on it; a blocked date rejects new single and multi-slot requests and queues no
+  notification, removing the block frees the date, and another owner gets a not-found error
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
 request and on `main`.
@@ -224,7 +230,7 @@ src/
 │   ├── login/ register/        # auth screens
 │   ├── dashboard/              # guest bookings
 │   ├── checkout/               # guest deposit checkout page
-│   ├── owner/                  # owner studio + add-venue form
+│   ├── owner/                  # owner studio, add-venue form, edit + block dates
 │   ├── admin/                  # moderation, commission settings, payment/payout ledger
 │   ├── api/                    # JSON API: venues, availability, bookings, payments
 │   ├── layout.tsx globals.css  # shell and design system
@@ -268,6 +274,7 @@ idempotency_keys (key + user_id PK, endpoint, request_hash, status, response)
 notifications (id, user_id, kind, dedupe_key, subject, body, action_url,
                status: pending|sent|failed, attempts, last_error, created_at,
                sent_at, read_at; UNIQUE(user_id, kind, dedupe_key))
+venue_blocks (id, venue_id → venues, date, reason, created_at, UNIQUE(venue_id, date))
 reviews (id, venue_id, user_id, rating 1–5, comment, UNIQUE(venue_id, user_id))
 ```
 
@@ -530,6 +537,21 @@ A failed delivery keeps the row queued and records `last_error`; after five atte
 parked as `failed` instead of retrying forever. Requests that were pending before the outbox
 shipped are backfilled once on boot.
 
+### Listing edits and calendar blocks
+
+Owners edit their own listings at `/owner/venues/<id>/edit` (the **Edit** button on each card
+in the owner studio). The form changes the details, amenities, price and cover photo; the slug
+never changes, so shared links keep working, and an approved listing stays approved. Only the
+owning owner can open the page or submit the action; another owner gets a 404.
+
+The same page holds **Block dates**. A block is a whole date stored in `venue_blocks`, apart
+from bookings, so the live-slot unique index is not touched. A blocked date shows as
+**Blocked** in the venue's 7-day grid, `available: false` with `blocked: true` in
+`GET /api/venues/<slug>/availability`, and any new request for it is rejected with a clear
+message (server action and `POST /api/bookings`, which returns `422`). Removing the block
+frees the date again. Requests already held keep their slots until the owner declines or the
+guest cancels.
+
 ### Maps and location
 
 Venue coordinates are stored on the listing and drive the OpenStreetMap embed, the `near` distance
@@ -567,12 +589,12 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] WhatsApp template delivery through Meta's WhatsApp Cloud API for the notification outbox,
   with the webhook, Resend and console fallbacks
 - [x] Stripe adapter: hosted Checkout Session, signed webhook (capture and refund), demo fallback
+- [x] Owner venue editing and calendar blocks, rejecting bookings on blocked dates
 
 **Phase 2 candidates** — tracked as issues in this repository
 
 - Owner payout transfers through a payment provider's payout API (the ledger is shipped)
 - Recurring availability and full-day hold rules
-- Venue editing and calendar blocking for owners
 
 ---
 
