@@ -50,7 +50,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 
 | Rule | Where |
 | --- | --- |
-| One live booking per venue + date + slot | SQLite partial unique index **and** an explicit check in the action |
+| One live booking per venue + date + slot | Postgres partial unique index **and** an explicit check in the action |
 | Slot must be one of the three standard slots | `createBookingAction` |
 | Date must be today or later | `createBookingAction` |
 | Guests must be between 1 and the venue capacity | `createBookingAction` |
@@ -118,7 +118,8 @@ deployed instance at a real provider with `PAYMENT_CHECKOUT_URL` and `PAYMENT_WE
 
 - **Next.js 15** (App Router, React 19, server components + server actions)
 - **TypeScript** in strict mode
-- **SQLite** via `better-sqlite3` — zero setup, file-backed, seeded automatically
+- **Postgres** via `pg` — `DATABASE_URL` in production (Neon), with embedded PGlite
+  (`@electric-sql/pglite`) locally so the app still runs with zero setup
 - **Redis** via `ioredis` for distributed slot locks and a short availability cache, with an
   in-process fallback so local development needs no server
 - **OpenStreetMap** embed and Nominatim geocoding — maps without an API key
@@ -136,13 +137,14 @@ npm install
 npm run dev
 ```
 
-Open <http://127.0.0.1:3000>. The database is created and seeded on first request at
-`data/bookmyvenue.db` (git-ignored).
+Open <http://127.0.0.1:3000>. The Postgres schema is created and the demo data seeded on the first
+request in an embedded Postgres (PGlite) under `data/pgdata` (git-ignored), or in the database
+from `DATABASE_URL` when it is set.
 
 Other scripts:
 
 ```bash
-npm test            # rule tests against an in-memory SQLite fixture
+npm test            # rule tests against an in-memory Postgres (PGlite) fixture
 npm run build       # production build (type checking included)
 npm run start       # serve the production build
 npm run typecheck   # tsc --noEmit
@@ -181,8 +183,8 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 239 tests in 55 suites with Node's built-in test runner (`node:test`) via `tsx`,
-against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
+`npm test` runs 237 tests in 55 suites with Node's built-in test runner (`node:test`) via `tsx`,
+against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
 Business rules live in `src/lib/rules.ts` and are imported by both the server actions and the tests,
@@ -252,7 +254,7 @@ src/
 │   ├── layout.tsx globals.css  # shell and design system
 ├── components/                 # header, footer, venue card, status badge
 └── lib/
-    ├── db.ts                   # schema + seed (single source of truth for slots/types/amenities)
+    ├── db.ts                   # Postgres schema on start, seed and connection pool
     ├── queries.ts              # read model (venues, bookings, reviews, stats)
     ├── auth.ts                 # sessions, password verification, role guards
     ├── idempotency.ts          # exactly-once keys for POST /api/bookings
@@ -267,10 +269,12 @@ src/
     └── format.ts               # INR / date / slot formatting
 scripts/                        # expire-holds, notify and payouts CLI jobs
 public/venues/                  # venue photography shipped with the demo
-data/                           # SQLite database at runtime (git-ignored)
+data/                           # embedded Postgres data at runtime (git-ignored)
 ```
 
 ### Data model
+
+Postgres tables, created and indexed on start by `applySchema`:
 
 ```
 users (id, name, email, password_hash, role: renter|owner|admin)
@@ -308,33 +312,47 @@ Slots are fixed blocks: **Morning 9:00–13:00**, **Afternoon 14:00–18:00**, *
 
 ## Deployment notes
 
-The app is a single Next.js server with a local SQLite file, so it needs a host with a persistent
-filesystem (a VM, a Docker host, Fly.io with a volume, or a self-managed box).
+The app is a Next.js server backed by Postgres, so it runs on Vercel with a managed Postgres such
+as Neon. `DATABASE_URL` selects Postgres; without it, local runs fall back to embedded PGlite.
+SSL is enabled automatically for any non-local host, or append `sslmode=require` to the URL.
 
-With `NODE_ENV=production` the demo marketplace is not seeded, so the first deploy starts with an
-empty database and no accounts. Create the first administrator from the command line — this writes
-no demo rows:
+### Vercel + Neon
 
-```bash
-ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='a-long-password' npm run create-admin
-```
+1. **Create the database.** In the Neon console create a project in the region closest to your
+   users (for example Mumbai, `ap-south-1`) and copy the connection string from **Connect**. Use
+   the pooled connection string for serverless functions; it includes `sslmode=require`. Keep the
+   direct (non-pooled) string for the CLI commands below if your Neon plan separates them.
+2. **Import the repository into Vercel.** Create a Vercel project from the GitHub repo; the
+   Next.js preset is detected automatically (install `npm ci`, build `npm run build`).
+3. **Set the environment variables** in Vercel → Project → Settings → Environment Variables:
+   - `DATABASE_URL` — the Neon connection string (Production and Preview; use a separate Neon
+     branch or database for Preview if you want previews isolated).
+   - `SESSION_SECRET` — a long random value; session cookies are `secure` in production.
+   - `REDIS_URL` — a Redis URL (Upstash, Redis Cloud) so slot locks and the availability cache
+     are shared between serverless invocations; recommended in production.
+   - Payment, payout, notification and storage variables from `.env.example` as needed.
+   - Leave `SEED_DEMO_DATA` unset (or `false`): `NODE_ENV=production` keeps the demo seed off,
+     so the deployed database starts empty.
+4. **Deploy.** On the first request the app connects to Neon and runs `applySchema`: all tables,
+   indexes (including the `bookings_live_slot` partial unique index) and backfills are created on
+   start, so no separate migration step is needed.
+5. **Create the first administrator.** Run the CLI against the same database from your machine
+   (this writes no demo rows):
+   ```bash
+   DATABASE_URL='postgresql://…' ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='a-long-password' npm run create-admin
+   ```
+   Running it again for the same email resets that account's password and keeps the admin role.
+6. **Schedule the three jobs** with `DATABASE_URL` set: `npm run expire-holds` at least hourly,
+   `npm run notify` every few minutes, `npm run payouts` once a day. Run them from a scheduled
+   GitHub Actions workflow, a small worker or another scheduler; the web app does not schedule
+   them itself.
+7. **Finish the live checklist:** set a commission on `/admin` before capturing real deposits
+   (the default is 0%); wire a real payment provider (`PAYMENT_PROVIDER`, its keys, and webhook
+   URLs pointing at `https://<your-vercel-domain>/api/payments/webhook` and
+   `/api/payouts/webhook`); owners publish listings and the admin approves them.
 
-Running it again for the same email resets that account's password and keeps the admin role.
-
-The rest of the first-deploy checklist:
-
-1. Set `SESSION_SECRET` to a long random value, and point `DATABASE_PATH` at the persistent volume.
-2. Run `npm run build` and `npm run start`, behind HTTPS — session cookies are `secure` in production.
-3. Support the marketplace with real sign-ups: owners publish listings, and the admin approves them.
-4. Schedule the three jobs. `npm run expire-holds` at least hourly, `npm run notify` every few
-   minutes, `npm run payouts` once a day.
-5. Set a commission on `/admin` before capturing real deposits; the default is 0%.
-6. Wire a real payment provider (`PAYMENT_PROVIDER`, `PAYMENT_CHECKOUT_URL`,
-   `PAYMENT_WEBHOOK_SECRET`) so no real guest sees the demo checkout.
-
-For a serverless platform the remaining swap is the database: replace `src/lib/db.ts` with a
-Postgres client (the SQL in `queries.ts` is deliberately conservative; the only SQLite-specific
-pieces are the partial unique index and `datetime('now')`).
+For a non-serverless host the same variables work with `npm run build && npm run start`; the only
+database requirement is a reachable `DATABASE_URL`.
 
 ### Cover-photo uploads
 
@@ -540,7 +558,7 @@ npm run payouts    # send or settle payouts whose booking date has passed
 
 Set `REDIS_URL` to use Redis for slot locks (`SET NX PX`, 10-second TTL, compare-and-delete release)
 and the 15-second availability cache. Without it the app falls back to an in-process client: correct
-for one process, not for multiple replicas. The SQLite partial unique index remains the final guard
+for one process, not for multiple replicas. The Postgres partial unique index remains the final guard
 against double booking either way.
 
 | Variable | Required | Notes |
@@ -663,6 +681,7 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Owner venue editing and calendar blocks, rejecting bookings on blocked dates
 - [x] Recurring open weekdays and full-day holds (all three slots as one group)
 - [x] Owner payout transfers through RazorpayX payouts with saved bank/UPI payout details
+- [x] Postgres database layer with migrations on start, plus the Vercel + Neon deployment path
 
 ---
 

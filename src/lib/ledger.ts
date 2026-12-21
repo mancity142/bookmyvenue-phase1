@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import type { PayoutStatus } from "./payouts";
 
 /**
@@ -59,12 +59,12 @@ const LEDGER_SELECT = `
 
 type LedgerSqlRow = Omit<LedgerRow, "commission">;
 
-export function adminLedger(
-  db: Database.Database,
+export async function adminLedger(
+  db: Db,
   limit = 60,
-): LedgerRow[] {
+): Promise<LedgerRow[]> {
   const safeLimit = Math.min(Math.max(Math.trunc(limit) || 60, 1), 200);
-  const rows = db.prepare(LEDGER_SELECT).all(safeLimit) as LedgerSqlRow[];
+  const rows = await db.prepare(LEDGER_SELECT).all<LedgerSqlRow>(safeLimit);
 
   return rows.map((row) => ({
     ...row,
@@ -85,8 +85,8 @@ export type LedgerTotals = {
   payoutPaid: number;
 };
 
-export function ledgerTotals(db: Database.Database): LedgerTotals {
-  const row = db
+export async function ledgerTotals(db: Db): Promise<LedgerTotals> {
+  const row = await db
     .prepare(
       `SELECT
          COALESCE(SUM(CASE WHEN po.status IN ('pending', 'paid') THEN b.total END), 0) AS gross,
@@ -98,7 +98,8 @@ export function ledgerTotals(db: Database.Database): LedgerTotals {
        LEFT JOIN payouts po ON po.booking_id = b.id
        LEFT JOIN payments p ON p.booking_id = b.id`,
     )
-    .get() as { gross: number; owed: number; pending: number; paid: number; deposits: number };
+    .get<{ gross: number; owed: number; pending: number; paid: number; deposits: number }>();
+  if (!row) return { gross: 0, deposits: 0, commission: 0, payoutPending: 0, payoutPaid: 0 };
 
   return {
     gross: row.gross,

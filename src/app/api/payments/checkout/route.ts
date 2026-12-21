@@ -33,8 +33,8 @@ export async function POST(request: Request) {
   const groupId = typeof payload.groupId === "string" ? payload.groupId.trim() : "";
   if (!groupId) return errorJson("groupId is required.", 400);
 
-  const db = getDb();
-  const checkout = createDepositCheckout(db, { groupId, renterId: user.id });
+  const db = await getDb();
+  const checkout = await createDepositCheckout(db, { groupId, renterId: user.id });
   if (!checkout.ok) {
     const status = checkout.message === "That booking was not found." ? 404 : 409;
     return errorJson(checkout.message, status);

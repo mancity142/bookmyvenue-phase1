@@ -3,9 +3,9 @@ import VenueCard from "@/components/VenueCard";
 import { getCities, listVenues } from "@/lib/queries";
 import { VENUE_TYPES } from "@/lib/db";
 
-export default function HomePage() {
-  const venues = listVenues({ sort: "recommended" });
-  const cities = getCities();
+export default async function HomePage() {
+  const venues = await listVenues({ sort: "recommended" });
+  const cities = await getCities();
   const featured = venues.slice(0, 3);
 
   return (

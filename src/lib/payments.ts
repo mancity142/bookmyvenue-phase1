@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import { cancelPendingPayout, queuePayout } from "./payouts";
 import type { Result } from "./rules";
 import { commissionBps, DEFAULT_COMMISSION_BPS } from "./settings";
@@ -74,20 +74,16 @@ export function payoutFor(total: number, bps: number = DEFAULT_COMMISSION_BPS): 
   return Math.max(0, total - platformFeeFor(total, bps));
 }
 
-export function getPaymentByReference(
-  db: Database.Database,
+export async function getPaymentByReference(
+  db: Db,
   reference: string,
-): Payment | null {
-  const row = db.prepare("SELECT * FROM payments WHERE reference = ?").get(reference) as
-    | Payment
-    | undefined;
+): Promise<Payment | null> {
+  const row = await db.prepare("SELECT * FROM payments WHERE reference = ?").get<Payment>(reference);
   return row ?? null;
 }
 
-export function getPaymentForBooking(db: Database.Database, bookingId: number): Payment | null {
-  const row = db.prepare("SELECT * FROM payments WHERE booking_id = ?").get(bookingId) as
-    | Payment
-    | undefined;
+export async function getPaymentForBooking(db: Db, bookingId: number): Promise<Payment | null> {
+  const row = await db.prepare("SELECT * FROM payments WHERE booking_id = ?").get<Payment>(bookingId);
   return row ?? null;
 }
 
@@ -96,27 +92,27 @@ export function getPaymentForBooking(db: Database.Database, bookingId: number): 
  * deposit twice (a retried confirmation, or a second accept) returns the
  * existing charge instead of failing the unique `booking_id` constraint.
  */
-export function authoriseDeposit(
-  db: Database.Database,
+export async function authoriseDeposit(
+  db: Db,
   bookingId: number,
   total: number,
   options: { provider?: string } = {},
-): Payment | null {
+): Promise<Payment | null> {
   const amount = depositFor(total);
   if (amount <= 0) return null;
 
-  const existing = getPaymentForBooking(db, bookingId);
+  const existing = await getPaymentForBooking(db, bookingId);
   if (existing) {
     // `failed` is not a booking status; leave those bookings unpaid.
     const bookingStatus = existing.status === "failed" ? "unpaid" : existing.status;
-    db.prepare("UPDATE bookings SET payment_status = ? WHERE id = ?").run(bookingStatus, bookingId);
+    await db.prepare("UPDATE bookings SET payment_status = ? WHERE id = ?").run(bookingStatus, bookingId);
     return existing;
   }
 
   const provider = options.provider ?? paymentProviderName();
   const reference = `${provider}_${randomUUID()}`;
 
-  const inserted = db
+  const inserted = await db
     .prepare(
       `INSERT INTO payments (booking_id, provider, reference, amount, status)
        VALUES (?, ?, ?, ?, 'authorised')
@@ -126,25 +122,25 @@ export function authoriseDeposit(
 
   if (inserted.changes === 0) {
     // Another writer opened the deposit first; never take a second one.
-    const raced = getPaymentForBooking(db, bookingId);
+    const raced = await getPaymentForBooking(db, bookingId);
     if (raced) {
       const bookingStatus = raced.status === "failed" ? "unpaid" : raced.status;
-      db.prepare("UPDATE bookings SET payment_status = ? WHERE id = ?").run(bookingStatus, bookingId);
+      await db.prepare("UPDATE bookings SET payment_status = ? WHERE id = ?").run(bookingStatus, bookingId);
     }
     return raced;
   }
 
-  db.prepare("UPDATE bookings SET payment_status = 'authorised' WHERE id = ?").run(bookingId);
+  await db.prepare("UPDATE bookings SET payment_status = 'authorised' WHERE id = ?").run(bookingId);
 
   return getPaymentByReference(db, reference);
 }
 
 /** Marks an authorised deposit as collected. Safe to call repeatedly (webhook retries). */
-export function capturePayment(
-  db: Database.Database,
+export async function capturePayment(
+  db: Db,
   reference: string,
-): Result<{ status: "paid"; duplicate: boolean }> {
-  const payment = getPaymentByReference(db, reference);
+): Promise<Result<{ status: "paid"; duplicate: boolean }>> {
+  const payment = await getPaymentByReference(db, reference);
   if (!payment) return { ok: false, message: "That payment was not found." };
 
   if (payment.status === "paid") {
@@ -154,42 +150,49 @@ export function capturePayment(
     return { ok: false, message: "That payment has already been refunded." };
   }
 
-  db.transaction(() => {
-    db.prepare(
-      "UPDATE payments SET status = 'paid', paid_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
-    ).run(payment.id);
-    db.prepare("UPDATE bookings SET payment_status = 'paid' WHERE id = ?").run(payment.booking_id);
+  await db.transaction(async () => {
+    await db
+      .prepare(
+        "UPDATE payments SET status = 'paid', paid_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+      )
+      .run(payment.id);
+    await db.prepare("UPDATE bookings SET payment_status = 'paid' WHERE id = ?").run(payment.booking_id);
 
     // The venue is owed its share as soon as the deposit is collected.
-    const booking = db
+    const booking = await db
       .prepare(
         `SELECT b.total, v.owner_id FROM bookings b
          JOIN venues v ON v.id = b.venue_id
          WHERE b.id = ?`,
       )
-      .get(payment.booking_id) as { total: number; owner_id: number } | undefined;
+      .get<{ total: number; owner_id: number }>(payment.booking_id);
     if (booking) {
       // The rate in force at capture is what this booking owes; a later change to the
       // setting must not rewrite a ledger row that has already been queued.
-      queuePayout(db, payment.booking_id, booking.owner_id, payoutFor(booking.total, commissionBps(db)));
+      await queuePayout(
+        db,
+        payment.booking_id,
+        booking.owner_id,
+        payoutFor(booking.total, await commissionBps(db)),
+      );
     }
-  })();
+  });
 
   return { ok: true, value: { status: "paid", duplicate: false } };
 }
 
 /** Refunds the deposit for a booking, if one was taken. Cancelling again is a no-op. */
-export function refundPayment(db: Database.Database, bookingId: number): Result<null> {
-  const payment = getPaymentForBooking(db, bookingId);
+export async function refundPayment(db: Db, bookingId: number): Promise<Result<null>> {
+  const payment = await getPaymentForBooking(db, bookingId);
   if (!payment || payment.status === "refunded") return { ok: true, value: null };
 
-  db.transaction(() => {
-    db.prepare(
-      "UPDATE payments SET status = 'refunded', updated_at = datetime('now') WHERE id = ?",
-    ).run(payment.id);
-    db.prepare("UPDATE bookings SET payment_status = 'refunded' WHERE id = ?").run(bookingId);
-    cancelPendingPayout(db, bookingId);
-  })();
+  await db.transaction(async () => {
+    await db
+      .prepare("UPDATE payments SET status = 'refunded', updated_at = datetime('now') WHERE id = ?")
+      .run(payment.id);
+    await db.prepare("UPDATE bookings SET payment_status = 'refunded' WHERE id = ?").run(bookingId);
+    await cancelPendingPayout(db, bookingId);
+  });
 
   return { ok: true, value: null };
 }
@@ -199,12 +202,12 @@ export function refundPayment(db: Database.Database, bookingId: number): Result<
  * The charge stays `authorised` until the guest pays on the checkout page (demo)
  * or the provider's signed webhook confirms the capture.
  */
-export function openDepositOnConfirmation(
-  db: Database.Database,
+export async function openDepositOnConfirmation(
+  db: Db,
   bookingId: number,
   total: number,
   options: { env?: PaymentEnv; provider?: string } = {},
-): Payment | null {
+): Promise<Payment | null> {
   const env = options.env ?? process.env;
   if (!paymentsEnabled(env)) return null;
 
@@ -243,34 +246,34 @@ export function signWebhookPayload(rawBody: string, secret: string): string {
 }
 
 /** Every processed delivery is kept, including replays, so a retry is auditable. */
-function recordPaymentEvent(
-  db: Database.Database,
+async function recordPaymentEvent(
+  db: Db,
   reference: string,
   type: WebhookEvent["type"],
   duplicate: boolean,
-): void {
-  db.prepare(
-    "INSERT INTO payment_events (reference, type, duplicate) VALUES (?, ?, ?)",
-  ).run(reference, type, duplicate ? 1 : 0);
+): Promise<void> {
+  await db
+    .prepare("INSERT INTO payment_events (reference, type, duplicate) VALUES (?, ?, ?)")
+    .run(reference, type, duplicate ? 1 : 0);
 }
 
-export function handleWebhookEvent(
-  db: Database.Database,
+export async function handleWebhookEvent(
+  db: Db,
   event: WebhookEvent,
-): Result<{ handled: boolean; duplicate: boolean }> {
+): Promise<Result<{ handled: boolean; duplicate: boolean }>> {
   if (event.type === "payment.succeeded") {
-    const captured = capturePayment(db, event.reference);
+    const captured = await capturePayment(db, event.reference);
     if (!captured.ok) return captured;
-    recordPaymentEvent(db, event.reference, event.type, captured.value.duplicate);
+    await recordPaymentEvent(db, event.reference, event.type, captured.value.duplicate);
     return { ok: true, value: { handled: true, duplicate: captured.value.duplicate } };
   }
 
   if (event.type === "payment.refunded") {
-    const payment = getPaymentByReference(db, event.reference);
+    const payment = await getPaymentByReference(db, event.reference);
     if (!payment) return { ok: false, message: "That payment was not found." };
     const alreadyRefunded = payment.status === "refunded";
-    refundPayment(db, payment.booking_id);
-    recordPaymentEvent(db, event.reference, event.type, alreadyRefunded);
+    await refundPayment(db, payment.booking_id);
+    await recordPaymentEvent(db, event.reference, event.type, alreadyRefunded);
     return { ok: true, value: { handled: true, duplicate: alreadyRefunded } };
   }
 

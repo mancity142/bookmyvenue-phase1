@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   const value = (name: string) => params.get(name)?.trim() ?? "";
 
   const near = parseCoordinateQuery(value("near"));
-  const venues = listVenues({
+  const venues = await listVenues({
     q: value("q"),
     city: value("city"),
     type: value("type"),

@@ -1,8 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
 test("demo data is off in production unless it is asked for", async () => {
   const { demoSeedEnabled } = await import("../src/lib/db");
@@ -21,24 +18,30 @@ test("demo data stays on for local development and can be turned off", async () 
   assert.equal(demoSeedEnabled({ NODE_ENV: "development", SEED_DEMO_DATA: "off" }), false);
 });
 
-test("a production database opens empty and only the demo flag fills it", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bmv-seed-"));
-  const file = path.join(dir, "bookmyvenue.db");
-
+test("a database opens empty and only the demo flag fills it", async () => {
   const { openDb } = await import("../src/lib/db");
-  const count = (db: ReturnType<typeof openDb>, table: string) =>
-    (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+  const count = async (db: Awaited<ReturnType<typeof openDb>>, table: string) =>
+    (await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get<{ n: number }>())?.n ?? 0;
 
-  const real = openDb({ seedDemo: false, path: file });
-  assert.equal(count(real, "users"), 0);
-  assert.equal(count(real, "venues"), 0);
-  assert.equal(count(real, "bookings"), 0);
-  real.close();
+  const real = await openDb({ memory: true, seedDemo: false });
+  try {
+    assert.equal(await count(real, "users"), 0);
+    assert.equal(await count(real, "venues"), 0);
+    assert.equal(await count(real, "bookings"), 0);
+  } finally {
+    await real.close();
+  }
 
-  const demo = openDb({ seedDemo: true, path: file });
-  assert.ok(count(demo, "users") > 0);
-  assert.ok(count(demo, "venues") > 0);
-  demo.close();
-
-  fs.rmSync(dir, { recursive: true, force: true });
+  const demo = await openDb({ memory: true, seedDemo: true });
+  try {
+    assert.ok((await count(demo, "users")) > 0);
+    assert.ok((await count(demo, "venues")) > 0);
+    assert.equal(await count(demo, "bookings"), 2);
+    const notifications = await demo
+      .prepare("SELECT COUNT(*) AS n FROM notifications")
+      .get<{ n: number }>();
+    assert.ok((notifications?.n ?? 0) > 0, "pending request queues an owner notification");
+  } finally {
+    await demo.close();
+  }
 });

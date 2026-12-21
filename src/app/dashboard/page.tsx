@@ -31,7 +31,7 @@ function slotsLabel(group: BookingGroup): string {
 export default async function DashboardPage({ searchParams }: Props) {
   const user = await requireUser(undefined, "/dashboard");
   const query = await searchParams;
-  const groups = groupBookings(getRenterBookings(user.id));
+  const groups = groupBookings(await getRenterBookings(user.id));
 
   const upcoming = groups.filter((group) => group.status === "pending" || group.status === "confirmed");
   const spent = groups

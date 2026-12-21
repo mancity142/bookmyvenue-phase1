@@ -54,21 +54,27 @@ export async function registerAction(form: FormData) {
   const validation = validateRegistration({ name, email, password });
   if (!validation.ok) fail("/register", validation.message);
 
-  const db = getDb();
-  if (emailTaken(db, email)) {
+  const db = await getDb();
+  if (await emailTaken(db, email)) {
     fail("/register", "An account with that email already exists. Try signing in.");
   }
 
   let userId = 0;
   try {
-    const result = db
-      .prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)")
+    const result = await db
+      .prepare(
+        "INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?) RETURNING id",
+      )
       .run(name, email, hashPassword(password), role);
-    userId = Number(result.lastInsertRowid);
+    userId = result.lastInsertRowid;
   } catch (error) {
     // Two signups for the same address can pass the pre-check together; the unique
     // index is the real guard, and it should not surface as a 500.
-    if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) {
+    if (
+      (error as { code?: string }).code === "23505" ||
+      (error instanceof Error &&
+        error.message.includes("duplicate key value violates unique constraint"))
+    ) {
       fail("/register", "An account with that email already exists. Try signing in.");
     }
     throw error;
@@ -101,7 +107,7 @@ export async function createBookingAction(form: FormData) {
   if (!user) redirect(`/login?next=${encodeURIComponent(`/venues/${slug}`)}`);
   if (user.role !== "renter") fail(`/venues/${slug}`, "Sign in with a guest account to book a venue.");
 
-  const venue = getVenueById(Number(text(form, "venueId")));
+  const venue = await getVenueById(Number(text(form, "venueId")));
   if (!venue || venue.status !== "approved") fail("/venues", "That venue is not available for booking.");
 
   const date = text(form, "date");
@@ -111,7 +117,7 @@ export async function createBookingAction(form: FormData) {
   const validation = validateSlotBooking({ date, slots, guests }, venue);
   if (!validation.ok) fail(`/venues/${slug}`, validation.message);
 
-  const db = getDb();
+  const db = await getDb();
   const created = await createBookingGroup(
     db,
     {
@@ -138,7 +144,7 @@ export async function cancelBookingAction(form: FormData) {
   if (!user) redirect("/login");
 
   const bookingId = Number(text(form, "bookingId"));
-  const result = cancelBooking(getDb(), bookingId, user.id);
+  const result = await cancelBooking(await getDb(), bookingId, user.id);
   if (!result.ok) fail("/dashboard", result.message);
 
   revalidatePath("/dashboard");
@@ -150,7 +156,7 @@ export async function markNotificationsReadAction() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
 
-  markAllNotificationsRead(getDb(), user.id);
+  await markAllNotificationsRead(await getDb(), user.id);
   revalidatePath("/owner");
   redirect(user.role === "owner" ? "/owner" : homeFor(user.role));
 }
@@ -160,7 +166,7 @@ export async function saveWhatsappPhoneAction(form: FormData) {
   const user = await getCurrentUser();
   if (!user || user.role !== "owner") redirect("/login?next=/owner");
 
-  const saved = setWhatsappPhone(getDb(), user.id, text(form, "whatsappPhone"));
+  const saved = await setWhatsappPhone(await getDb(), user.id, text(form, "whatsappPhone"));
   if (!saved.ok) fail("/owner", saved.message);
 
   revalidatePath("/owner");
@@ -173,7 +179,7 @@ export async function payDepositAction(form: FormData) {
   if (!user) redirect(`/login?next=${encodeURIComponent(`/checkout/${reference}`)}`);
   if (user.role !== "renter") fail("/dashboard", "Only guest accounts can pay a deposit.");
 
-  const result = payDeposit(getDb(), reference, user.id);
+  const result = await payDeposit(await getDb(), reference, user.id);
   if (!result.ok) fail(`/checkout/${reference}`, result.message);
 
   revalidatePath("/dashboard");
@@ -188,7 +194,7 @@ export async function respondToBookingAction(form: FormData) {
   const bookingId = Number(text(form, "bookingId"));
   const decision = text(form, "decision") === "accept" ? "accept" : "decline";
 
-  const result = respondToBooking(getDb(), bookingId, user.id, decision);
+  const result = await respondToBooking(await getDb(), bookingId, user.id, decision);
   if (!result.ok) fail("/owner", result.message);
 
   revalidatePath("/owner");
@@ -242,20 +248,22 @@ export async function createVenueAction(form: FormData) {
   const point = (await geocodeVenueAddress({ address: details.address, city: details.city })) ??
     cityCentre(details.city);
 
-  const db = getDb();
+  const db = await getDb();
   let slug = slugify(details.name);
   const taken = db.prepare("SELECT 1 FROM venues WHERE slug = ?");
   let suffix = 2;
   const base = slug;
-  while (taken.get(slug)) {
+  while (await taken.get(slug)) {
     slug = `${base}-${suffix++}`;
   }
 
-  db.prepare(
-    `INSERT INTO venues (owner_id, slug, name, tagline, description, type, city, address,
+  await db
+    .prepare(
+      `INSERT INTO venues (owner_id, slug, name, tagline, description, type, city, address,
                         capacity, price_per_slot, amenities, image, latitude, longitude, status)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-  ).run(
+    )
+    .run(
     user.id,
     slug,
     details.name,
@@ -283,7 +291,7 @@ export async function updateVenueAction(form: FormData) {
   if (!user || user.role !== "owner") redirect("/login?next=/owner");
 
   const venueId = Number(text(form, "venueId"));
-  const existing = getVenueById(venueId);
+  const existing = await getVenueById(venueId);
   if (!existing || existing.owner_id !== user.id) {
     fail("/owner", "That venue was not found.");
   }
@@ -300,7 +308,7 @@ export async function updateVenueAction(form: FormData) {
       : null;
 
   const uploaded = await saveUpload(form.get("photo") as File | null, path);
-  const result = updateVenue(getDb(), venueId, user.id, {
+  const result = await updateVenue(await getDb(), venueId, user.id, {
     name: text(form, "name"),
     tagline: text(form, "tagline"),
     description: text(form, "description"),
@@ -329,13 +337,13 @@ export async function blockVenueDateAction(form: FormData) {
   if (!user || user.role !== "owner") redirect("/login?next=/owner");
 
   const venueId = Number(text(form, "venueId"));
-  const existing = getVenueById(venueId);
+  const existing = await getVenueById(venueId);
   if (!existing || existing.owner_id !== user.id) {
     fail("/owner", "That venue was not found.");
   }
   const path = `/owner/venues/${venueId}/edit`;
   const date = text(form, "date");
-  const result = blockVenueDate(getDb(), venueId, user.id, {
+  const result = await blockVenueDate(await getDb(), venueId, user.id, {
     date,
     reason: text(form, "reason"),
   });
@@ -353,13 +361,13 @@ export async function unblockVenueDateAction(form: FormData) {
   if (!user || user.role !== "owner") redirect("/login?next=/owner");
 
   const venueId = Number(text(form, "venueId"));
-  const existing = getVenueById(venueId);
+  const existing = await getVenueById(venueId);
   if (!existing || existing.owner_id !== user.id) {
     fail("/owner", "That venue was not found.");
   }
   const path = `/owner/venues/${venueId}/edit`;
   const date = text(form, "date");
-  const result = unblockVenueDate(getDb(), venueId, user.id, date);
+  const result = await unblockVenueDate(await getDb(), venueId, user.id, date);
   if (!result.ok) fail(path, result.message);
 
   await slotLocker().forget(availabilityKey(venueId, date));
@@ -376,7 +384,7 @@ export async function moderateVenueAction(form: FormData) {
   const decision = text(form, "decision");
   if (decision !== "approve" && decision !== "reject") fail("/admin", "Unknown decision.");
 
-  const updated = getDb()
+  const updated = await (await getDb())
     .prepare("UPDATE venues SET status = ? WHERE id = ?")
     .run(decision === "approve" ? "approved" : "rejected", venueId);
   if (updated.changes === 0) fail("/admin", "That listing was not found.");
@@ -398,7 +406,7 @@ export async function setCommissionAction(form: FormData) {
   const parsed = parseCommissionPercent(text(form, "commission"));
   if (!parsed.ok) fail("/admin", parsed.message);
 
-  const saved = setCommissionBps(getDb(), parsed.bps);
+  const saved = await setCommissionBps(await getDb(), parsed.bps);
   if (!saved.ok) fail("/admin", saved.message);
 
   revalidatePath("/admin");
@@ -410,7 +418,7 @@ export async function savePayoutAccountAction(form: FormData) {
   const user = await getCurrentUser();
   if (!user || user.role !== "owner") redirect("/login?next=/owner");
 
-  const saved = savePayoutAccount(getDb(), user.id, {
+  const saved = await savePayoutAccount(await getDb(), user.id, {
     method: text(form, "method"),
     holderName: text(form, "holderName"),
     phone: text(form, "phone"),
@@ -432,7 +440,7 @@ export async function markPayoutPaidAction(form: FormData) {
   const payoutId = Number(text(form, "payoutId"));
   if (!Number.isInteger(payoutId) || payoutId < 1) fail("/admin", "That payout was not found.");
 
-  const result = settlePayout(getDb(), payoutId, {
+  const result = await settlePayout(await getDb(), payoutId, {
     reference: text(form, "reference"),
     paidBy: user.id,
   });
@@ -456,7 +464,7 @@ export async function reviewAction(form: FormData) {
   const rating = Number(text(form, "rating"));
   const comment = text(form, "comment");
 
-  const venue = getVenueById(venueId);
+  const venue = await getVenueById(venueId);
   if (!venue) fail("/venues", "That venue no longer exists.");
   if (venue.status !== "approved") {
     fail(`/venues/${slug}`, "This listing is not open for reviews yet.");
@@ -464,7 +472,7 @@ export async function reviewAction(form: FormData) {
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) fail(`/venues/${slug}`, "Choose a rating from 1 to 5 stars.");
   if (comment.length < 10) fail(`/venues/${slug}`, "Write at least 10 characters about your experience.");
 
-  getDb()
+  await (await getDb())
     .prepare(
       `INSERT INTO reviews (venue_id, user_id, rating, comment)
        VALUES (?, ?, ?, ?)

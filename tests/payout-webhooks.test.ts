@@ -47,7 +47,7 @@ async function duePayout(fixture: Fixture): Promise<DuePayout> {
   });
   if (!created.ok) throw new Error(created.message);
 
-  const accepted = respondToBooking(
+  const accepted = await respondToBooking(
     fixture.db,
     created.value.bookingIds[0],
     fixture.maya,
@@ -55,19 +55,19 @@ async function duePayout(fixture: Fixture): Promise<DuePayout> {
   );
   if (!accepted.ok) throw new Error(accepted.message);
 
-  const checkout = createDepositCheckout(fixture.db, {
+  const checkout = await createDepositCheckout(fixture.db, {
     groupId: created.value.groupId,
     renterId: fixture.riya,
   });
   if (!checkout.ok) throw new Error(checkout.message);
-  const paid = payDeposit(fixture.db, checkout.value.reference, fixture.riya);
+  const paid = await payDeposit(fixture.db, checkout.value.reference, fixture.riya);
   if (!paid.ok) throw new Error(paid.message);
 
-  fixture.db
+  await fixture.db
     .prepare("UPDATE bookings SET date = '2020-01-01' WHERE group_id = ?")
     .run(created.value.groupId);
 
-  const row = fixture.db
+  const row = await fixture.db
     .prepare("SELECT id FROM payouts WHERE owner_id = ?")
     .get(fixture.maya) as { id: number };
   return { payoutId: row.id, bookingId: created.value.bookingIds[0], groupId: created.value.groupId };
@@ -88,7 +88,7 @@ function neverFetch(): typeof fetch {
 }
 
 async function sendOnce(fixture: Fixture, transferId: string): Promise<void> {
-  savePayoutAccount(fixture.db, fixture.maya, bank);
+  await savePayoutAccount(fixture.db, fixture.maya, bank);
   const summary = await transferDuePayouts(fixture.db, {
     today: TODAY,
     env: razorpayxEnv,
@@ -97,8 +97,8 @@ async function sendOnce(fixture: Fixture, transferId: string): Promise<void> {
   assert.deepEqual(summary, { due: 1, sent: 1, failed: 0, skipped: 0 });
 }
 
-function payoutRow(fixture: Fixture, payoutId: number) {
-  return fixture.db
+async function payoutRow(fixture: Fixture, payoutId: number) {
+  return await fixture.db
     .prepare(
       "SELECT status, reference, paid_at, last_error FROM payouts WHERE id = ?",
     )
@@ -111,7 +111,7 @@ function payoutRow(fixture: Fixture, payoutId: number) {
 }
 
 describe("RazorpayX payout webhooks", () => {
-  it("parses payout events and reads the reason from status details", () => {
+  it("parses payout events and reads the reason from status details", async () => {
     const reversed = parseRazorpayxPayoutWebhook({
       event: "payout.reversed",
       payload: {
@@ -149,15 +149,15 @@ describe("RazorpayX payout webhooks", () => {
   });
 
   it("reopens a failed payout so the next sweep retries, and ignores a late replay of the old transfer", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payoutId } = await duePayout(fixture);
       await sendOnce(fixture, "pout_A");
-      const paid = payoutRow(fixture, payoutId);
+      const paid = await payoutRow(fixture, payoutId);
       assert.equal(paid.status, "paid");
       assert.equal(paid.reference, "pout_A");
 
-      const result = applyPayoutWebhook(fixture.db, {
+      const result = await applyPayoutWebhook(fixture.db, {
         type: "payout.failed",
         transferId: "pout_A",
         referenceId: `bmv-payout-${payoutId}`,
@@ -170,19 +170,19 @@ describe("RazorpayX payout webhooks", () => {
         payoutId,
       });
 
-      const reopened = payoutRow(fixture, payoutId);
+      const reopened = await payoutRow(fixture, payoutId);
       assert.equal(reopened.status, "pending");
       assert.equal(reopened.reference, null);
       assert.equal(reopened.paid_at, null);
       assert.equal(reopened.last_error, "Payout failed: Beneficiary account is closed");
 
       // The owner studio and admin ledger both show pending again.
-      assert.deepEqual(payoutSummary(fixture.db, fixture.maya), { pending: 42000, paid: 0 });
-      const ledgerRow = adminLedger(fixture.db).find((entry) => entry.payout_id === payoutId);
+      assert.deepEqual(await payoutSummary(fixture.db, fixture.maya), { pending: 42000, paid: 0 });
+      const ledgerRow = (await adminLedger(fixture.db)).find((entry) => entry.payout_id === payoutId);
       assert.equal(ledgerRow?.payout_status, "pending");
       assert.equal(ledgerRow?.payout_last_error, reopened.last_error);
 
-      const audit = fixture.db
+      const audit = await fixture.db
         .prepare("SELECT transfer_id, event, payout_id, outcome FROM payout_events ORDER BY id")
         .all() as { transfer_id: string; event: string; payout_id: number | null; outcome: string }[];
       assert.deepEqual(audit, [
@@ -190,7 +190,7 @@ describe("RazorpayX payout webhooks", () => {
       ]);
 
       // A repeated failure event keeps the row pending and records the same reason.
-      const replay = applyPayoutWebhook(fixture.db, {
+      const replay = await applyPayoutWebhook(fixture.db, {
         type: "payout.failed",
         transferId: "pout_A",
         referenceId: `bmv-payout-${payoutId}`,
@@ -198,7 +198,7 @@ describe("RazorpayX payout webhooks", () => {
       });
       assert.equal(replay.handled, false);
       assert.equal(replay.duplicate, true);
-      assert.equal(payoutRow(fixture, payoutId).status, "pending");
+      assert.equal((await payoutRow(fixture, payoutId)).status, "pending");
 
       // The next sweep sends a new transfer and marks the row paid once.
       const retry = await transferDuePayouts(fixture.db, {
@@ -207,13 +207,13 @@ describe("RazorpayX payout webhooks", () => {
         fetchImpl: successFetch("pout_B"),
       });
       assert.deepEqual(retry, { due: 1, sent: 1, failed: 0, skipped: 0 });
-      const paidAgain = payoutRow(fixture, payoutId);
+      const paidAgain = await payoutRow(fixture, payoutId);
       assert.equal(paidAgain.status, "paid");
       assert.equal(paidAgain.reference, "pout_B");
       assert.equal(paidAgain.last_error, null);
 
       // A late failure event for the old transfer must not reopen the new one.
-      const stale = applyPayoutWebhook(fixture.db, {
+      const stale = await applyPayoutWebhook(fixture.db, {
         type: "payout.failed",
         transferId: "pout_A",
         referenceId: `bmv-payout-${payoutId}`,
@@ -221,67 +221,67 @@ describe("RazorpayX payout webhooks", () => {
       });
       assert.equal(stale.handled, false);
       assert.equal(stale.outcome, "ignored");
-      const afterStale = payoutRow(fixture, payoutId);
+      const afterStale = await payoutRow(fixture, payoutId);
       assert.equal(afterStale.status, "paid");
       assert.equal(afterStale.reference, "pout_B");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("reopens on payout.reversed and payout.rejected with the provider reason", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payoutId } = await duePayout(fixture);
       await sendOnce(fixture, "pout_rev");
 
-      const reversed = applyPayoutWebhook(fixture.db, {
+      const reversed = await applyPayoutWebhook(fixture.db, {
         type: "payout.reversed",
         transferId: "pout_rev",
         referenceId: `bmv-payout-${payoutId}`,
         reason: "Beneficiary bank systems are offline",
       });
       assert.equal(reversed.outcome, "reopened");
-      assert.equal(payoutRow(fixture, payoutId).status, "pending");
+      assert.equal((await payoutRow(fixture, payoutId)).status, "pending");
       assert.equal(
-        payoutRow(fixture, payoutId).last_error,
+        (await payoutRow(fixture, payoutId)).last_error,
         "Payout was reversed: Beneficiary bank systems are offline",
       );
     } finally {
-      fixture.close();
+      await fixture.close();
     }
 
-    const rejectedFixture = createFixture();
+    const rejectedFixture = await createFixture();
     try {
       const { payoutId } = await duePayout(rejectedFixture);
       await sendOnce(rejectedFixture, "pout_rej");
 
-      const rejected = applyPayoutWebhook(rejectedFixture.db, {
+      const rejected = await applyPayoutWebhook(rejectedFixture.db, {
         type: "payout.rejected",
         transferId: "pout_rej",
         referenceId: `bmv-payout-${payoutId}`,
         reason: "Payout rejected by beneficiary bank",
       });
       assert.equal(rejected.outcome, "reopened");
-      const row = payoutRow(rejectedFixture, payoutId);
+      const row = await payoutRow(rejectedFixture, payoutId);
       assert.equal(row.status, "pending");
       assert.equal(row.last_error, "Payout was rejected: Payout rejected by beneficiary bank");
     } finally {
-      rejectedFixture.close();
+      await rejectedFixture.close();
     }
   });
 
   it("cancels a reversed payout when the guest deposit was already refunded", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payoutId, bookingId } = await duePayout(fixture);
       await sendOnce(fixture, "pout_A");
 
       // The guest cancels and gets the deposit back; the paid payout stays paid for now.
-      assert.equal(cancelBooking(fixture.db, bookingId, fixture.riya).ok, true);
-      assert.equal(payoutRow(fixture, payoutId).status, "paid");
+      assert.equal((await cancelBooking(fixture.db, bookingId, fixture.riya)).ok, true);
+      assert.equal((await payoutRow(fixture, payoutId)).status, "paid");
 
-      const result = applyPayoutWebhook(fixture.db, {
+      const result = await applyPayoutWebhook(fixture.db, {
         type: "payout.reversed",
         transferId: "pout_A",
         referenceId: `bmv-payout-${payoutId}`,
@@ -294,7 +294,7 @@ describe("RazorpayX payout webhooks", () => {
         payoutId,
       });
 
-      const row = payoutRow(fixture, payoutId);
+      const row = await payoutRow(fixture, payoutId);
       assert.equal(row.status, "cancelled");
       assert.equal(row.reference, null);
       assert.equal(row.paid_at, null);
@@ -302,8 +302,8 @@ describe("RazorpayX payout webhooks", () => {
         row.last_error,
         "Payout was reversed: Beneficiary bank declined the credit. The guest deposit was refunded, so the payout is cancelled.",
       );
-      assert.deepEqual(payoutSummary(fixture.db, fixture.maya), { pending: 0, paid: 0 });
-      const ledgerRow = adminLedger(fixture.db).find((entry) => entry.payout_id === payoutId);
+      assert.deepEqual(await payoutSummary(fixture.db, fixture.maya), { pending: 0, paid: 0 });
+      const ledgerRow = (await adminLedger(fixture.db)).find((entry) => entry.payout_id === payoutId);
       assert.equal(ledgerRow?.payout_status, "cancelled");
 
       // The sweep must not pay the owner for a refunded booking.
@@ -313,30 +313,30 @@ describe("RazorpayX payout webhooks", () => {
         fetchImpl: neverFetch(),
       });
       assert.deepEqual(sweep, { due: 0, sent: 0, failed: 0, skipped: 0 });
-      assert.equal(payoutRow(fixture, payoutId).status, "cancelled");
+      assert.equal((await payoutRow(fixture, payoutId)).status, "cancelled");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("cancels a reopened payout when the guest cancels before the retry", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payoutId, bookingId } = await duePayout(fixture);
       await sendOnce(fixture, "pout_A");
 
       assert.equal(
-        applyPayoutWebhook(fixture.db, {
+        (await applyPayoutWebhook(fixture.db, {
           type: "payout.failed",
           transferId: "pout_A",
           reason: "Bank outage",
-        }).outcome,
+        })).outcome,
         "reopened",
       );
-      assert.equal(payoutRow(fixture, payoutId).status, "pending");
+      assert.equal((await payoutRow(fixture, payoutId)).status, "pending");
 
-      assert.equal(cancelBooking(fixture.db, bookingId, fixture.riya).ok, true);
-      assert.equal(payoutRow(fixture, payoutId).status, "cancelled");
+      assert.equal((await cancelBooking(fixture.db, bookingId, fixture.riya)).ok, true);
+      assert.equal((await payoutRow(fixture, payoutId)).status, "cancelled");
 
       const sweep = await transferDuePayouts(fixture.db, {
         today: TODAY,
@@ -345,16 +345,16 @@ describe("RazorpayX payout webhooks", () => {
       });
       assert.deepEqual(sweep, { due: 0, sent: 0, failed: 0, skipped: 0 });
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("marks a pending payout paid on payout.processed and treats a repeat as a duplicate", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payoutId } = await duePayout(fixture);
       // The sweep never ran; the webhook still finds the pending row through reference_id.
-      const first = applyPayoutWebhook(fixture.db, {
+      const first = await applyPayoutWebhook(fixture.db, {
         type: "payout.processed",
         transferId: "pout_web",
         referenceId: `bmv-payout-${payoutId}`,
@@ -365,13 +365,13 @@ describe("RazorpayX payout webhooks", () => {
         outcome: "paid",
         payoutId,
       });
-      const row = payoutRow(fixture, payoutId);
+      const row = await payoutRow(fixture, payoutId);
       assert.equal(row.status, "paid");
       assert.equal(row.reference, "pout_web");
       assert.ok(row.paid_at);
       assert.equal(row.last_error, null);
 
-      const repeat = applyPayoutWebhook(fixture.db, {
+      const repeat = await applyPayoutWebhook(fixture.db, {
         type: "payout.processed",
         transferId: "pout_web",
         referenceId: `bmv-payout-${payoutId}`,
@@ -383,16 +383,16 @@ describe("RazorpayX payout webhooks", () => {
         payoutId,
       });
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("keeps a pending row pending on a failure event and ignores unknown or intermediate events", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payoutId } = await duePayout(fixture);
 
-      const pendingFailure = applyPayoutWebhook(fixture.db, {
+      const pendingFailure = await applyPayoutWebhook(fixture.db, {
         type: "payout.failed",
         transferId: "pout_never",
         referenceId: `bmv-payout-${payoutId}`,
@@ -400,19 +400,19 @@ describe("RazorpayX payout webhooks", () => {
       });
       assert.equal(pendingFailure.handled, false);
       assert.equal(pendingFailure.duplicate, true);
-      const row = payoutRow(fixture, payoutId);
+      const row = await payoutRow(fixture, payoutId);
       assert.equal(row.status, "pending");
       assert.equal(row.reference, null);
       assert.equal(row.last_error, "Payout failed: Bank outage");
 
-      const unknown = applyPayoutWebhook(fixture.db, {
+      const unknown = await applyPayoutWebhook(fixture.db, {
         type: "payout.reversed",
         transferId: "pout_someone_else",
       });
       assert.equal(unknown.handled, false);
       assert.equal(unknown.outcome, "ignored");
 
-      const intermediate = applyPayoutWebhook(fixture.db, {
+      const intermediate = await applyPayoutWebhook(fixture.db, {
         type: "payout.initiated",
         transferId: "pout_never",
         referenceId: `bmv-payout-${payoutId}`,
@@ -420,7 +420,7 @@ describe("RazorpayX payout webhooks", () => {
       assert.equal(intermediate.handled, false);
       assert.equal(intermediate.outcome, "ignored");
 
-      const audit = fixture.db
+      const audit = await fixture.db
         .prepare("SELECT transfer_id, payout_id, outcome FROM payout_events ORDER BY id")
         .all() as { transfer_id: string; payout_id: number | null; outcome: string }[];
       assert.deepEqual(audit, [
@@ -428,18 +428,18 @@ describe("RazorpayX payout webhooks", () => {
         { transfer_id: "pout_someone_else", payout_id: null, outcome: "ignored" },
       ]);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("leaves a manually settled payout alone when a provider event cites an old transfer", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const { payoutId } = await duePayout(fixture);
-      const manual = settlePayout(fixture.db, payoutId, { reference: "NEFT-77" });
+      const manual = await settlePayout(fixture.db, payoutId, { reference: "NEFT-77" });
       assert.equal(manual.ok, true);
 
-      const result = applyPayoutWebhook(fixture.db, {
+      const result = await applyPayoutWebhook(fixture.db, {
         type: "payout.reversed",
         transferId: "pout_old",
         referenceId: `bmv-payout-${payoutId}`,
@@ -448,11 +448,11 @@ describe("RazorpayX payout webhooks", () => {
       assert.equal(result.handled, false);
       assert.equal(result.outcome, "ignored");
 
-      const row = payoutRow(fixture, payoutId);
+      const row = await payoutRow(fixture, payoutId);
       assert.equal(row.status, "paid");
       assert.equal(row.reference, "NEFT-77");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });

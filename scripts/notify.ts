@@ -11,16 +11,19 @@ import { deliverOutbox, outboxTransport, pendingNotificationCount } from "../src
  * notification is printed so local runs stay inspectable.
  */
 async function main() {
-  const db = getDb();
-  const { transport, channel } = outboxTransport();
-  const pending = pendingNotificationCount(db);
-  const summary = await deliverOutbox(db, { transport });
+  const db = await getDb();
+  try {
+    const { transport, channel } = outboxTransport();
+    const pending = await pendingNotificationCount(db);
+    const summary = await deliverOutbox(db, { transport });
 
-  console.log(
-    `Channel: ${channel}. Pending before run: ${pending}. ` +
-      `Delivered: ${summary.delivered}; retried: ${summary.retried}; failed: ${summary.failed}.`,
-  );
-  db.close();
+    console.log(
+      `Channel: ${channel}. Pending before run: ${pending}. ` +
+        `Delivered: ${summary.delivered}; retried: ${summary.retried}; failed: ${summary.failed}.`,
+    );
+  } finally {
+    await db.close();
+  }
 }
 
 main().catch((error) => {

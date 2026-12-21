@@ -46,11 +46,11 @@ async function razorpayGroup(fixture: Fixture, slots: string[] = ["evening"]) {
   });
   if (!created.ok) throw new Error(`fixture booking was rejected: ${created.message}`);
 
-  fixture.db
+  await fixture.db
     .prepare("UPDATE bookings SET status = 'confirmed' WHERE group_id = ?")
     .run(created.value.groupId);
   for (const bookingId of created.value.bookingIds) {
-    openDepositOnConfirmation(fixture.db, bookingId, 42000, { provider: "razorpay" });
+    await openDepositOnConfirmation(fixture.db, bookingId, 42000, { provider: "razorpay" });
   }
 
   return created.value;
@@ -100,7 +100,7 @@ describe("razorpay order creation", () => {
     assert.deepEqual(body.notes, { reference: "razorpay_abc", group_id: "group-1" });
   });
 
-  it("keeps the receipt within Razorpay's 40-character limit", () => {
+  it("keeps the receipt within Razorpay's 40-character limit", async () => {
     const reference = "razorpay_12345678-1234-1234-1234-123456789012";
     assert.ok(reference.length > 40);
     assert.equal(razorpayReceipt(reference).length, 40);
@@ -155,7 +155,7 @@ describe("razorpay order creation", () => {
 describe("razorpay webhook signatures", () => {
   const body = JSON.stringify({ event: "payment.captured", payload: {} });
 
-  it("accepts the HMAC-SHA256 hex digest of the raw body", () => {
+  it("accepts the HMAC-SHA256 hex digest of the raw body", async () => {
     const signature = signWebhookPayload(body, ENV.RAZORPAY_WEBHOOK_SECRET);
     assert.equal(verifyRazorpaySignature(body, signature, ENV.RAZORPAY_WEBHOOK_SECRET), true);
     assert.equal(
@@ -164,7 +164,7 @@ describe("razorpay webhook signatures", () => {
     );
   });
 
-  it("rejects a missing, malformed or wrong-secret signature", () => {
+  it("rejects a missing, malformed or wrong-secret signature", async () => {
     const signature = signWebhookPayload(body, ENV.RAZORPAY_WEBHOOK_SECRET);
     assert.equal(verifyRazorpaySignature(body, null, ENV.RAZORPAY_WEBHOOK_SECRET), false);
     assert.equal(verifyRazorpaySignature(body, "deadbeef", ENV.RAZORPAY_WEBHOOK_SECRET), false);
@@ -176,7 +176,7 @@ describe("razorpay webhook signatures", () => {
 
 describe("razorpay checkout orders", () => {
   it("creates the order once and reuses it on the next call", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await razorpayGroup(fixture, ["morning", "evening"]);
       const { calls, fetchImpl } = stubFetch({
@@ -210,12 +210,12 @@ describe("razorpay checkout orders", () => {
       if (second.ok) assert.equal(second.value.orderId, "order_ABC123");
       assert.equal(calls.length, 1);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("exposes the stored order id and public key on the group checkout", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await razorpayGroup(fixture);
       const { fetchImpl } = stubFetch({ id: "order_GROUP1", currency: "INR" });
@@ -226,7 +226,7 @@ describe("razorpay checkout orders", () => {
       });
       assert.equal(order.ok, true);
 
-      const checkout = createDepositCheckout(fixture.db, {
+      const checkout = await createDepositCheckout(fixture.db, {
         groupId: group.groupId,
         renterId: fixture.riya,
         env: ENV,
@@ -238,12 +238,12 @@ describe("razorpay checkout orders", () => {
       assert.equal(checkout.value.keyId, "rzp_test_key");
       assert.equal(checkout.value.url, `/checkout/${checkout.value.reference}`);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("refuses a group that is not on the razorpay provider", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const created = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
@@ -255,10 +255,10 @@ describe("razorpay checkout orders", () => {
       });
       assert.equal(created.ok, true);
       if (!created.ok) return;
-      fixture.db
+      await fixture.db
         .prepare("UPDATE bookings SET status = 'confirmed' WHERE group_id = ?")
         .run(created.value.groupId);
-      createDepositCheckout(fixture.db, {
+      await createDepositCheckout(fixture.db, {
         groupId: created.value.groupId,
         renterId: fixture.riya,
       });
@@ -270,12 +270,12 @@ describe("razorpay checkout orders", () => {
       assert.equal(result.ok, false);
       if (!result.ok) assert.equal(result.message, "This deposit is not collected by Razorpay.");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("keeps the demo provider working as the default fallback", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const created = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
@@ -287,11 +287,11 @@ describe("razorpay checkout orders", () => {
       });
       assert.equal(created.ok, true);
       if (!created.ok) return;
-      fixture.db
+      await fixture.db
         .prepare("UPDATE bookings SET status = 'confirmed' WHERE group_id = ?")
         .run(created.value.groupId);
 
-      const checkout = createDepositCheckout(fixture.db, {
+      const checkout = await createDepositCheckout(fixture.db, {
         groupId: created.value.groupId,
         renterId: fixture.riya,
         env: {},
@@ -303,10 +303,10 @@ describe("razorpay checkout orders", () => {
       assert.equal(checkout.value.keyId, null);
       assert.equal(checkout.value.url, `/checkout/${checkout.value.reference}`);
 
-      const paid = payDeposit(fixture.db, checkout.value.reference, fixture.riya);
+      const paid = await payDeposit(fixture.db, checkout.value.reference, fixture.riya);
       assert.equal(paid.ok, true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
@@ -325,7 +325,7 @@ describe("razorpay webhook handling", () => {
   }
 
   it("captures every deposit row in the group on payment.captured and is idempotent", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await groupWithOrder(fixture, ["morning", "evening"]);
       const payload = {
@@ -344,14 +344,14 @@ describe("razorpay webhook handling", () => {
         },
       };
 
-      const first = applyRazorpayWebhook(fixture.db, payload);
+      const first = await applyRazorpayWebhook(fixture.db, payload);
       assert.equal(first.ok, true);
       if (first.ok) {
         assert.equal(first.value.handled, true);
         assert.equal(first.value.duplicate, false);
       }
 
-      const rows = fixture.db
+      const rows = await fixture.db
         .prepare(
           `SELECT p.reference, p.status, p.provider_payment_id
            FROM payments p JOIN bookings b ON b.id = p.booking_id
@@ -372,18 +372,18 @@ describe("razorpay webhook handling", () => {
         ["pay_ABC123", "pay_ABC123"],
       );
 
-      const payouts = listPayouts(fixture.db, fixture.maya);
+      const payouts = await listPayouts(fixture.db, fixture.maya);
       assert.equal(payouts.length, 2);
       assert.ok(payouts.every((payout) => payout.status === "pending"));
-      assert.deepEqual(payoutSummary(fixture.db, fixture.maya), { pending: 84000, paid: 0 });
+      assert.deepEqual(await payoutSummary(fixture.db, fixture.maya), { pending: 84000, paid: 0 });
 
-      const replay = applyRazorpayWebhook(fixture.db, payload);
+      const replay = await applyRazorpayWebhook(fixture.db, payload);
       assert.equal(replay.ok, true);
       if (replay.ok) {
         assert.equal(replay.value.duplicate, true);
       }
 
-      const events = fixture.db
+      const events = await fixture.db
         .prepare("SELECT type, duplicate FROM payment_events ORDER BY id")
         .all() as { type: string; duplicate: number }[];
       assert.equal(events.length, 4);
@@ -391,15 +391,15 @@ describe("razorpay webhook handling", () => {
       assert.equal(events[0].duplicate, 0);
       assert.equal(events[2].duplicate, 1);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("matches the order when notes are absent", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await groupWithOrder(fixture);
-      const result = applyRazorpayWebhook(fixture.db, {
+      const result = await applyRazorpayWebhook(fixture.db, {
         event: "payment.captured",
         payload: {
           payment: {
@@ -415,7 +415,7 @@ describe("razorpay webhook handling", () => {
       });
       assert.equal(result.ok, true);
 
-      const paid = fixture.db
+      const paid = await fixture.db
         .prepare(
           `SELECT p.status FROM payments p JOIN bookings b ON b.id = p.booking_id
            WHERE b.group_id = ?`,
@@ -426,15 +426,15 @@ describe("razorpay webhook handling", () => {
         ["paid"],
       );
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("rejects a payment whose amount does not match the deposit due", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       await groupWithOrder(fixture);
-      const result = applyRazorpayWebhook(fixture.db, {
+      const result = await applyRazorpayWebhook(fixture.db, {
         event: "payment.captured",
         payload: {
           payment: {
@@ -451,19 +451,19 @@ describe("razorpay webhook handling", () => {
       assert.equal(result.ok, false);
       if (!result.ok) assert.match(result.message, /does not match the deposit due/);
 
-      const paid = fixture.db
+      const paid = await fixture.db
         .prepare("SELECT COUNT(*) AS n FROM payments WHERE status = 'paid'")
         .get() as { n: number };
       assert.equal(paid.n, 0);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("rejects an unknown order", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      const result = applyRazorpayWebhook(fixture.db, {
+      const result = await applyRazorpayWebhook(fixture.db, {
         event: "payment.captured",
         payload: {
           payment: {
@@ -480,16 +480,16 @@ describe("razorpay webhook handling", () => {
       assert.equal(result.ok, false);
       if (!result.ok) assert.equal(result.message, "That payment was not found.");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("refunds the group on refund.processed and cancels the pending payout", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await groupWithOrder(fixture, ["morning", "evening"]);
       assert.equal(
-        applyRazorpayWebhook(fixture.db, {
+        (await applyRazorpayWebhook(fixture.db, {
           event: "payment.captured",
           payload: {
             payment: {
@@ -502,7 +502,7 @@ describe("razorpay webhook handling", () => {
               },
             },
           },
-        }).ok,
+        })).ok,
         true,
       );
 
@@ -521,14 +521,14 @@ describe("razorpay webhook handling", () => {
         },
       };
 
-      const first = applyRazorpayWebhook(fixture.db, refund);
+      const first = await applyRazorpayWebhook(fixture.db, refund);
       assert.equal(first.ok, true);
       if (first.ok) {
         assert.equal(first.value.handled, true);
         assert.equal(first.value.duplicate, false);
       }
 
-      const rows = fixture.db
+      const rows = await fixture.db
         .prepare(
           `SELECT p.status FROM payments p JOIN bookings b ON b.id = p.booking_id
            WHERE b.group_id = ?`,
@@ -538,22 +538,22 @@ describe("razorpay webhook handling", () => {
         rows.map((row) => row.status),
         ["refunded", "refunded"],
       );
-      assert.ok(listPayouts(fixture.db, fixture.maya).every((p) => p.status === "cancelled"));
+      assert.ok((await listPayouts(fixture.db, fixture.maya)).every((p) => p.status === "cancelled"));
 
-      const replay = applyRazorpayWebhook(fixture.db, refund);
+      const replay = await applyRazorpayWebhook(fixture.db, refund);
       assert.equal(replay.ok, true);
       if (replay.ok) assert.equal(replay.value.duplicate, true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("does not mark a deposit refunded on refund.created", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
       const group = await groupWithOrder(fixture);
       assert.equal(
-        applyRazorpayWebhook(fixture.db, {
+        (await applyRazorpayWebhook(fixture.db, {
           event: "payment.captured",
           payload: {
             payment: {
@@ -566,11 +566,11 @@ describe("razorpay webhook handling", () => {
               },
             },
           },
-        }).ok,
+        })).ok,
         true,
       );
 
-      const created = applyRazorpayWebhook(fixture.db, {
+      const created = await applyRazorpayWebhook(fixture.db, {
         event: "refund.created",
         payload: {
           refund: {
@@ -591,7 +591,7 @@ describe("razorpay webhook handling", () => {
       }
 
       // The deposit and its payout stay as they were: the refund is not final yet.
-      const rows = fixture.db
+      const rows = await fixture.db
         .prepare(
           `SELECT p.status FROM payments p JOIN bookings b ON b.id = p.booking_id
            WHERE b.group_id = ?`,
@@ -601,10 +601,10 @@ describe("razorpay webhook handling", () => {
         rows.map((row) => row.status),
         ["paid"],
       );
-      assert.ok(listPayouts(fixture.db, fixture.maya).every((payout) => payout.status === "pending"));
+      assert.ok((await listPayouts(fixture.db, fixture.maya)).every((payout) => payout.status === "pending"));
 
       // A refund that later fails also leaves the deposit paid.
-      const failed = applyRazorpayWebhook(fixture.db, {
+      const failed = await applyRazorpayWebhook(fixture.db, {
         event: "refund.failed",
         payload: {
           refund: {
@@ -620,7 +620,7 @@ describe("razorpay webhook handling", () => {
       if (failed.ok) assert.equal(failed.value.handled, false);
 
       // Only refund.processed marks the deposit refunded and cancels the payout.
-      const processed = applyRazorpayWebhook(fixture.db, {
+      const processed = await applyRazorpayWebhook(fixture.db, {
         event: "refund.processed",
         payload: {
           refund: {
@@ -640,7 +640,7 @@ describe("razorpay webhook handling", () => {
         assert.equal(processed.value.duplicate, false);
       }
 
-      const refundedRows = fixture.db
+      const refundedRows = await fixture.db
         .prepare(
           `SELECT p.status FROM payments p JOIN bookings b ON b.id = p.booking_id
            WHERE b.group_id = ?`,
@@ -651,17 +651,17 @@ describe("razorpay webhook handling", () => {
         ["refunded"],
       );
       assert.ok(
-        listPayouts(fixture.db, fixture.maya).every((payout) => payout.status === "cancelled"),
+        (await listPayouts(fixture.db, fixture.maya)).every((payout) => payout.status === "cancelled"),
       );
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("acknowledges events this app does not handle", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      const result = applyRazorpayWebhook(fixture.db, {
+      const result = await applyRazorpayWebhook(fixture.db, {
         event: "payment.failed",
         payload: {},
       });
@@ -671,7 +671,7 @@ describe("razorpay webhook handling", () => {
         assert.equal(result.value.duplicate, false);
       }
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 
 /**
  * Exactly-once booking creation.
@@ -49,11 +49,11 @@ type KeyRow = {
   response: string | null;
 };
 
-export function claimIdempotencyKey(
-  db: Database.Database,
+export async function claimIdempotencyKey(
+  db: Db,
   input: { key: string; userId: number; endpoint: string; hash: string },
-): IdempotencyClaim {
-  const inserted = db
+): Promise<IdempotencyClaim> {
+  const inserted = await db
     .prepare(
       `INSERT INTO idempotency_keys (key, user_id, endpoint, request_hash, status)
        VALUES (?, ?, ?, ?, 'processing')
@@ -63,11 +63,11 @@ export function claimIdempotencyKey(
 
   if (inserted.changes === 1) return { state: "claimed" };
 
-  const row = db
+  const row = await db
     .prepare(
       "SELECT endpoint, request_hash, status, status_code, response FROM idempotency_keys WHERE key = ? AND user_id = ?",
     )
-    .get(input.key, input.userId) as KeyRow | undefined;
+    .get<KeyRow>(input.key, input.userId);
 
   if (!row) return { state: "in_progress", message: "That request is still being processed." };
   if (row.endpoint !== input.endpoint || row.request_hash !== input.hash) {
@@ -85,11 +85,11 @@ export function claimIdempotencyKey(
   };
 }
 
-export function completeIdempotencyKey(
-  db: Database.Database,
+export async function completeIdempotencyKey(
+  db: Db,
   input: { key: string; userId: number; statusCode: number; body: string },
-): void {
-  db.prepare(
+): Promise<void> {
+  await db.prepare(
     `UPDATE idempotency_keys
      SET status = 'completed', status_code = ?, response = ?
      WHERE key = ? AND user_id = ?`,
@@ -97,11 +97,11 @@ export function completeIdempotencyKey(
 }
 
 /** Lets a client retry a key after a validation or booking failure. */
-export function releaseIdempotencyKey(
-  db: Database.Database,
+export async function releaseIdempotencyKey(
+  db: Db,
   input: { key: string; userId: number },
-): void {
-  db.prepare(
+): Promise<void> {
+  await db.prepare(
     "DELETE FROM idempotency_keys WHERE key = ? AND user_id = ? AND status = 'processing'",
   ).run(input.key, input.userId);
 }

@@ -22,7 +22,7 @@ function one(value: string | string[] | undefined): string {
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
-  const venue = getVenueBySlug(slug);
+  const venue = await getVenueBySlug(slug);
   if (!venue) return { title: "Venue not found" };
   return { title: venue.name, description: venue.tagline };
 }
@@ -40,7 +40,7 @@ function nextDays(count: number): string[] {
 export default async function VenueDetailPage({ params, searchParams }: Props) {
   const { slug } = await params;
   const query = await searchParams;
-  const venue = getVenueBySlug(slug);
+  const venue = await getVenueBySlug(slug);
   const user = await getCurrentUser();
   if (!venue || !canViewVenue(venue, user)) notFound();
 
@@ -48,10 +48,10 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
   const isAdmin = user?.role === "admin";
 
   const today = new Date().toISOString().slice(0, 10);
-  const booked = getBookedSlots(venue.id, today);
+  const booked = await getBookedSlots(venue.id, today);
   const taken = new Set(booked.map((row) => `${row.date}|${row.slot}`));
-  const blockedDates = new Set(getVenueBlocks(venue.id, today).map((block) => block.date));
-  const reviews = getReviews(venue.id);
+  const blockedDates = new Set((await getVenueBlocks(venue.id, today)).map((block) => block.date));
+  const reviews = await getReviews(venue.id);
   const days = nextDays(7).filter((day) => venue.open_weekdays.includes(dateWeekday(day)));
   const closedDays = WEEKDAYS.filter((day) => !venue.open_weekdays.includes(day.id)).map(
     (day) => day.label,

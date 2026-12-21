@@ -34,64 +34,64 @@ function details(overrides: Partial<VenueDetailsDraft> = {}): VenueDetailsDraft 
 }
 
 describe("calendar blocks", () => {
-  it("lets the owning owner block a date and remove the block again", () => {
-    const fixture = createFixture();
+  it("lets the owning owner block a date and remove the block again", async () => {
+    const fixture = await createFixture();
     try {
-      const blocked = blockVenueDate(fixture.db, fixture.banquet, fixture.maya, {
+      const blocked = await blockVenueDate(fixture.db, fixture.banquet, fixture.maya, {
         date: DATE,
         reason: "  Private event  ",
       });
       assert.deepEqual(blocked, { ok: true, value: { date: DATE } });
-      assert.equal(isDateBlocked(fixture.db, fixture.banquet, DATE), true);
-      assert.equal(isDateBlocked(fixture.db, fixture.banquet, "2030-05-15"), false);
+      assert.equal(await isDateBlocked(fixture.db, fixture.banquet, DATE), true);
+      assert.equal(await isDateBlocked(fixture.db, fixture.banquet, "2030-05-15"), false);
 
-      const block = getBlockedDate(fixture.banquet, DATE, fixture.db);
+      const block = await getBlockedDate(fixture.banquet, DATE, fixture.db);
       assert.ok(block);
       assert.equal(block.reason, "Private event");
 
       // Blocking the same date again updates the reason and keeps one row.
       assert.equal(
-        blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: DATE, reason: "Maintenance" })
+        (await blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: DATE, reason: "Maintenance" }))
           .ok,
         true,
       );
-      assert.equal(getBlockedDate(fixture.banquet, DATE, fixture.db)?.reason, "Maintenance");
-      blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: "2030-06-01" });
-      assert.equal(getVenueBlocks(fixture.banquet, undefined, fixture.db).length, 2);
+      assert.equal((await getBlockedDate(fixture.banquet, DATE, fixture.db))?.reason, "Maintenance");
+      await blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: "2030-06-01" });
+      assert.equal((await getVenueBlocks(fixture.banquet, undefined, fixture.db)).length, 2);
       assert.deepEqual(
-        getVenueBlocks(fixture.banquet, "2030-05-20", fixture.db).map((row) => row.date),
+        (await getVenueBlocks(fixture.banquet, "2030-05-20", fixture.db)).map((row) => row.date),
         ["2030-06-01"],
       );
 
       // Another venue's calendar is untouched.
-      assert.equal(isDateBlocked(fixture.db, fixture.rooftop, DATE), false);
-      assert.equal(getVenueBlocks(fixture.rooftop, undefined, fixture.db).length, 0);
+      assert.equal(await isDateBlocked(fixture.db, fixture.rooftop, DATE), false);
+      assert.equal((await getVenueBlocks(fixture.rooftop, undefined, fixture.db)).length, 0);
 
-      assert.deepEqual(unblockVenueDate(fixture.db, fixture.banquet, fixture.maya, DATE), {
+      assert.deepEqual(await unblockVenueDate(fixture.db, fixture.banquet, fixture.maya, DATE), {
         ok: true,
         value: null,
       });
-      assert.equal(isDateBlocked(fixture.db, fixture.banquet, DATE), false);
-      assert.equal(getBlockedDate(fixture.banquet, DATE, fixture.db), null);
+      assert.equal(await isDateBlocked(fixture.db, fixture.banquet, DATE), false);
+      assert.equal(await getBlockedDate(fixture.banquet, DATE, fixture.db), null);
 
-      const again = unblockVenueDate(fixture.db, fixture.banquet, fixture.maya, DATE);
+      const again = await unblockVenueDate(fixture.db, fixture.banquet, fixture.maya, DATE);
       assert.equal(again.ok, false);
       assert.match(again.ok ? "" : again.message, /not blocked/);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("rejects bad dates and owners who do not own the venue", () => {
-    const fixture = createFixture();
+  it("rejects bad dates and owners who do not own the venue", async () => {
+    const fixture = await createFixture();
     try {
-      const impossible = blockVenueDate(fixture.db, fixture.banquet, fixture.maya, {
+      const impossible = await blockVenueDate(fixture.db, fixture.banquet, fixture.maya, {
         date: "2030-02-31",
       });
       assert.equal(impossible.ok, false);
       assert.match(impossible.ok ? "" : impossible.message, /today or a future date/);
 
-      const past = blockVenueDate(
+      const past = await blockVenueDate(
         fixture.db,
         fixture.banquet,
         fixture.maya,
@@ -99,32 +99,32 @@ describe("calendar blocks", () => {
         new Date("2030-05-01T00:00:00Z"),
       );
       assert.equal(past.ok, false);
-      assert.equal(isDateBlocked(fixture.db, fixture.banquet, "2030-04-30"), false);
+      assert.equal(await isDateBlocked(fixture.db, fixture.banquet, "2030-04-30"), false);
 
-      const other = blockVenueDate(fixture.db, fixture.banquet, fixture.dev, { date: DATE });
+      const other = await blockVenueDate(fixture.db, fixture.banquet, fixture.dev, { date: DATE });
       assert.equal(other.ok, false);
       assert.equal(other.ok ? "" : other.message, "That venue was not found.");
-      assert.equal(isDateBlocked(fixture.db, fixture.banquet, DATE), false);
+      assert.equal(await isDateBlocked(fixture.db, fixture.banquet, DATE), false);
 
-      blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: DATE });
-      const foreignUnblock = unblockVenueDate(fixture.db, fixture.banquet, fixture.dev, DATE);
+      await blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: DATE });
+      const foreignUnblock = await unblockVenueDate(fixture.db, fixture.banquet, fixture.dev, DATE);
       assert.equal(foreignUnblock.ok, false);
       assert.equal(foreignUnblock.ok ? "" : foreignUnblock.message, "That venue was not found.");
-      assert.equal(isDateBlocked(fixture.db, fixture.banquet, DATE), true);
+      assert.equal(await isDateBlocked(fixture.db, fixture.banquet, DATE), true);
 
-      const badUnblock = unblockVenueDate(fixture.db, fixture.banquet, fixture.maya, "14-05-2030");
+      const badUnblock = await unblockVenueDate(fixture.db, fixture.banquet, fixture.maya, "14-05-2030");
       assert.equal(badUnblock.ok, false);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
 
 describe("bookings on blocked dates", () => {
   it("rejects a multi-slot request on a blocked date and holds nothing", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: DATE });
+      await blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: DATE });
 
       const group = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
@@ -137,7 +137,7 @@ describe("bookings on blocked dates", () => {
       assert.equal(group.ok, false);
       assert.equal(group.ok ? "" : group.message, BLOCKED_DATE_MESSAGE);
 
-      const single = createBookingRequest(fixture.db, {
+      const single = await createBookingRequest(fixture.db, {
         venueId: fixture.banquet,
         renterId: fixture.riya,
         date: DATE,
@@ -148,12 +148,12 @@ describe("bookings on blocked dates", () => {
       assert.equal(single.ok, false);
       assert.equal(single.ok ? "" : single.message, BLOCKED_DATE_MESSAGE);
 
-      const held = fixture.db.prepare("SELECT COUNT(*) AS n FROM bookings").get() as { n: number };
+      const held = await fixture.db.prepare("SELECT COUNT(*) AS n FROM bookings").get() as { n: number };
       assert.equal(held.n, 0);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 0);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 0);
 
       // Removing the block frees the date again.
-      unblockVenueDate(fixture.db, fixture.banquet, fixture.maya, DATE);
+      await unblockVenueDate(fixture.db, fixture.banquet, fixture.maya, DATE);
       const freed = await createBookingGroup(fixture.db, {
         venueId: fixture.banquet,
         renterId: fixture.riya,
@@ -163,16 +163,16 @@ describe("bookings on blocked dates", () => {
         price: 42000,
       });
       assert.equal(freed.ok, true);
-      assert.equal(listNotifications(fixture.db, fixture.maya).length, 1);
+      assert.equal((await listNotifications(fixture.db, fixture.maya)).length, 1);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
   it("blocks only the venue whose owner added the block", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     try {
-      blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: DATE });
+      await blockVenueDate(fixture.db, fixture.banquet, fixture.maya, { date: DATE });
 
       const elsewhere = await createBookingGroup(fixture.db, {
         venueId: fixture.rooftop,
@@ -184,19 +184,19 @@ describe("bookings on blocked dates", () => {
       });
       assert.equal(elsewhere.ok, true);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 });
 
 describe("editing a venue", () => {
-  it("lets the owning owner update details and keeps the slug and status", () => {
-    const fixture = createFixture();
+  it("lets the owning owner update details and keeps the slug and status", async () => {
+    const fixture = await createFixture();
     try {
-      const venue = getVenueBySlug("test-banquet", fixture.db);
+      const venue = await getVenueBySlug("test-banquet", fixture.db);
       assert.ok(venue);
 
-      const result = updateVenue(fixture.db, venue.id, fixture.maya, {
+      const result = await updateVenue(fixture.db, venue.id, fixture.maya, {
         ...details({ amenities: ["Free parking", "Spa"], openWeekdays: [1, 2, 3, 4, 5] }),
         image: null,
         latitude: 12.3,
@@ -204,7 +204,7 @@ describe("editing a venue", () => {
       });
       assert.deepEqual(result, { ok: true, value: { slug: "test-banquet" } });
 
-      const updated = getVenueBySlug("test-banquet", fixture.db);
+      const updated = await getVenueBySlug("test-banquet", fixture.db);
       assert.ok(updated);
       assert.equal(updated.id, venue.id);
       assert.equal(updated.name, "The Amber Banquet");
@@ -222,47 +222,47 @@ describe("editing a venue", () => {
       // The listing stays approved.
       assert.equal(updated.status, "approved");
 
-      const replaced = updateVenue(fixture.db, venue.id, fixture.maya, {
+      const replaced = await updateVenue(fixture.db, venue.id, fixture.maya, {
         ...details(),
         image: "https://cdn.test/amber.jpg",
       });
       assert.equal(replaced.ok, true);
-      assert.equal(getVenueBySlug("test-banquet", fixture.db)?.image, "https://cdn.test/amber.jpg");
+      assert.equal((await getVenueBySlug("test-banquet", fixture.db))?.image, "https://cdn.test/amber.jpg");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("rejects invalid edits and owners who do not own the venue", () => {
-    const fixture = createFixture();
+  it("rejects invalid edits and owners who do not own the venue", async () => {
+    const fixture = await createFixture();
     try {
-      const capacity = updateVenue(fixture.db, fixture.banquet, fixture.maya, {
+      const capacity = await updateVenue(fixture.db, fixture.banquet, fixture.maya, {
         ...details(),
         capacity: 0,
       });
       assert.equal(capacity.ok, false);
       assert.match(capacity.ok ? "" : capacity.message, /Capacity must be/);
 
-      const price = updateVenue(fixture.db, fixture.banquet, fixture.maya, {
+      const price = await updateVenue(fixture.db, fixture.banquet, fixture.maya, {
         ...details(),
         price: 100,
       });
       assert.equal(price.ok, false);
       assert.match(price.ok ? "" : price.message, /at least ₹500/);
 
-      const notOwner = updateVenue(fixture.db, fixture.banquet, fixture.dev, details());
+      const notOwner = await updateVenue(fixture.db, fixture.banquet, fixture.dev, details());
       assert.equal(notOwner.ok, false);
       assert.equal(notOwner.ok ? "" : notOwner.message, "That venue was not found.");
 
-      const unchanged = getVenueBySlug("test-banquet", fixture.db);
+      const unchanged = await getVenueBySlug("test-banquet", fixture.db);
       assert.equal(unchanged?.name, "Test Banquet");
       assert.equal(unchanged?.city, "Bengaluru");
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 
-  it("validates listing details the same way for create and edit", () => {
+  it("validates listing details the same way for create and edit", async () => {
     assert.equal(validateVenueDetails(details()).ok, true);
 
     const badType = validateVenueDetails(details({ type: "Castle" }));

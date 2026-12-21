@@ -75,12 +75,12 @@ function photo(type = "image/jpeg", bytes = Buffer.from("fake-jpeg-bytes")): Pho
 }
 
 describe("storage configuration", () => {
-  it("stays disabled until a bucket and keys are present", () => {
+  it("stays disabled until a bucket and keys are present", async () => {
     assert.equal(readStorageConfig({}), null);
     assert.equal(readStorageConfig({ S3_BUCKET: "b", S3_ACCESS_KEY_ID: "k" }), null);
   });
 
-  it("derives the public base URL for AWS and for custom endpoints", () => {
+  it("derives the public base URL for AWS and for custom endpoints", async () => {
     const aws = readStorageConfig({
       S3_BUCKET: "photos",
       S3_REGION: "eu-west-1",
@@ -97,14 +97,14 @@ describe("storage configuration", () => {
     assert.equal(custom?.publicBaseUrl, "https://cdn.test");
   });
 
-  it("uses ap-south-1 as the default region", () => {
+  it("uses ap-south-1 as the default region", async () => {
     const config = readStorageConfig(storageEnv({ S3_REGION: undefined }));
     assert.equal(config?.region, "ap-south-1");
   });
 });
 
 describe("upload validation", () => {
-  it("only accepts JPEG, PNG and WebP", () => {
+  it("only accepts JPEG, PNG and WebP", async () => {
     assert.equal(extensionFor("image/jpeg"), "jpg");
     assert.equal(extensionFor("image/png"), "png");
     assert.equal(extensionFor("image/webp"), "webp");
@@ -112,7 +112,7 @@ describe("upload validation", () => {
     assert.equal(extensionFor("application/pdf"), null);
   });
 
-  it("builds a dated, unique object key", () => {
+  it("builds a dated, unique object key", async () => {
     const key = objectKey("webp", new Date("2026-12-07T10:00:00Z"));
     assert.match(key, /^venues\/2026\/12\/[0-9a-f-]{36}\.webp$/);
     assert.notEqual(key, objectKey("webp", new Date("2026-12-07T10:00:00Z")));

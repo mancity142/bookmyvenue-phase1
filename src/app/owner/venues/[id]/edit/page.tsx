@@ -27,13 +27,13 @@ function one(value: string | string[] | undefined): string {
 export default async function EditVenuePage({ params, searchParams }: Props) {
   const user = await requireUser("owner", "/owner");
   const { id } = await params;
-  const venue = getVenueById(Number(id));
+  const venue = await getVenueById(Number(id));
   if (!venue || venue.owner_id !== user.id) notFound();
 
   const query = await searchParams;
   const error = one(query.error);
   const today = new Date().toISOString().slice(0, 10);
-  const blocks = getVenueBlocks(venue.id, today);
+  const blocks = await getVenueBlocks(venue.id, today);
 
   return (
     <div className="wrap section" style={{ maxWidth: "860px" }}>

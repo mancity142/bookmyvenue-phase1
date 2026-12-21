@@ -62,9 +62,9 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
   }
   if (!parsed.uid || !parsed.exp || parsed.exp < Date.now()) return null;
 
-  const user = getDb()
+  const user = await (await getDb())
     .prepare("SELECT id, name, email, role FROM users WHERE id = ?")
-    .get(parsed.uid) as SessionUser | undefined;
+    .get<SessionUser>(parsed.uid);
 
   return user ?? null;
 });
@@ -85,9 +85,9 @@ export function homeFor(role: Role): string {
 }
 
 export async function authenticate(email: string, password: string): Promise<SessionUser | null> {
-  const row = getDb()
-    .prepare("SELECT id, name, email, role, password_hash FROM users WHERE email = ?")
-    .get(email.trim()) as (SessionUser & { password_hash: string }) | undefined;
+  const row = await (await getDb())
+    .prepare("SELECT id, name, email, role, password_hash FROM users WHERE lower(email) = lower(?)")
+    .get<SessionUser & { password_hash: string }>(email.trim());
 
   if (!row || !verifyPassword(password, row.password_hash)) return null;
   return { id: row.id, name: row.name, email: row.email, role: row.role };

@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./db";
 import { holdWindowHours, sqlTimestamp } from "./expiry";
 
 /**
@@ -101,19 +101,20 @@ export function bookingRequestCopy(notice: BookingRequestNotice): {
  * Queues one owner notification for a booking request. The group id is the dedupe
  * key, so a retry, a second sweep or the boot backfill cannot queue it twice.
  */
-export function notifyBookingRequest(
-  db: Database.Database,
+export async function notifyBookingRequest(
+  db: Db,
   notice: BookingRequestNotice,
-): number | null {
+): Promise<number | null> {
   const { subject, body, actionUrl } = bookingRequestCopy(notice);
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO notifications (user_id, kind, dedupe_key, subject, body, action_url, created_at)
        VALUES (?, 'booking.requested', ?, ?, ?, ?, COALESCE(?, datetime('now')))
-       ON CONFLICT DO NOTHING`,
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
     )
     .run(notice.ownerId, notice.groupId, subject, body, actionUrl, notice.createdAt ?? null);
-  return result.changes === 0 ? null : Number(result.lastInsertRowid);
+  return result.changes === 0 ? null : result.lastInsertRowid;
 }
 
 /**
@@ -121,19 +122,19 @@ export function notifyBookingRequest(
  * so upgrading an existing install (and the demo seed) fills the owner inbox without
  * replaying any booking.
  */
-export function backfillRequestNotifications(db: Database.Database): number {
-  const rows = db
+export async function backfillRequestNotifications(db: Db): Promise<number> {
+  const rows = await db
     .prepare(
       `SELECT b.group_id, v.owner_id, v.name AS venue_name, u.name AS renter_name,
               MIN(b.date) AS date, MAX(b.guests) AS guests, SUM(b.total) AS total,
-              GROUP_CONCAT(b.slot, ',') AS slots, MIN(b.created_at) AS created_at
+              STRING_AGG(b.slot, ',') AS slots, MIN(b.created_at) AS created_at
        FROM bookings b
        JOIN venues v ON v.id = b.venue_id
        JOIN users u ON u.id = b.renter_id
        WHERE b.status = 'pending'
-       GROUP BY b.group_id`,
+       GROUP BY b.group_id, v.owner_id, v.name, u.name`,
     )
-    .all() as {
+    .all<{
     group_id: string;
     owner_id: number;
     venue_name: string;
@@ -143,11 +144,11 @@ export function backfillRequestNotifications(db: Database.Database): number {
     total: number;
     slots: string;
     created_at: string;
-  }[];
+  }>();
 
   let queued = 0;
   for (const row of rows) {
-    const id = notifyBookingRequest(db, {
+    const id = await notifyBookingRequest(db, {
       ownerId: row.owner_id,
       groupId: row.group_id,
       venueName: row.venue_name,
@@ -166,40 +167,41 @@ export function backfillRequestNotifications(db: Database.Database): number {
 export type InboxItem = Notification;
 
 /** The signed-in user's notifications, newest first. */
-export function listNotifications(
-  db: Database.Database,
+export async function listNotifications(
+  db: Db,
   userId: number,
   options: { limit?: number; unreadOnly?: boolean } = {},
-): InboxItem[] {
+): Promise<InboxItem[]> {
   return db
     .prepare(
       `SELECT * FROM notifications
        WHERE user_id = ?${options.unreadOnly ? " AND read_at IS NULL" : ""}
        ORDER BY id DESC LIMIT ?`,
     )
-    .all(userId, options.limit ?? INBOX_LIMIT) as InboxItem[];
+    .all<InboxItem>(userId, options.limit ?? INBOX_LIMIT);
 }
 
-export function unreadNotificationCount(db: Database.Database, userId: number): number {
-  const row = db
+export async function unreadNotificationCount(db: Db, userId: number): Promise<number> {
+  const row = await db
     .prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL")
-    .get(userId) as { n: number };
-  return row.n;
+    .get<{ n: number }>(userId);
+  return row?.n ?? 0;
 }
 
 /** Marks every unread notification of one user as read; returns how many changed. */
-export function markAllNotificationsRead(
-  db: Database.Database,
+export async function markAllNotificationsRead(
+  db: Db,
   userId: number,
   now: Date = new Date(),
-): number {
-  return db
+): Promise<number> {
+  const result = await db
     .prepare("UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL")
-    .run(sqlTimestamp(now), userId).changes;
+    .run(sqlTimestamp(now), userId);
+  return result.changes;
 }
 
 /** Rows waiting for delivery, oldest first, with the address to send them to. */
-export function pendingNotifications(db: Database.Database, limit = DELIVERY_BATCH): Notification[] {
+export async function pendingNotifications(db: Db, limit = DELIVERY_BATCH): Promise<Notification[]> {
   return db
     .prepare(
              `SELECT n.*, u.email AS recipient_email, u.whatsapp_phone AS recipient_phone
@@ -208,14 +210,14 @@ export function pendingNotifications(db: Database.Database, limit = DELIVERY_BAT
        WHERE n.status = 'pending'
        ORDER BY n.id ASC LIMIT ?`,
     )
-    .all(limit) as Notification[];
+    .all<Notification>(limit);
 }
 
-export function pendingNotificationCount(db: Database.Database): number {
-  const row = db
+export async function pendingNotificationCount(db: Db): Promise<number> {
+  const row = await db
     .prepare("SELECT COUNT(*) AS n FROM notifications WHERE status = 'pending'")
-    .get() as { n: number };
-  return row.n;
+    .get<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 export type PhoneResult = { ok: true; value: string | null } | { ok: false; message: string };
@@ -239,22 +241,22 @@ export function validateWhatsappPhone(input: string): PhoneResult {
 }
 
 /** Saves the owner's WhatsApp number; an invalid value leaves the stored one alone. */
-export function setWhatsappPhone(
-  db: Database.Database,
+export async function setWhatsappPhone(
+  db: Db,
   userId: number,
   input: string,
-): PhoneResult {
+): Promise<PhoneResult> {
   const parsed = validateWhatsappPhone(input);
   if (!parsed.ok) return parsed;
 
-  db.prepare("UPDATE users SET whatsapp_phone = ? WHERE id = ?").run(parsed.value, userId);
+  await db.prepare("UPDATE users SET whatsapp_phone = ? WHERE id = ?").run(parsed.value, userId);
   return parsed;
 }
 
-export function getWhatsappPhone(db: Database.Database, userId: number): string | null {
-  const row = db.prepare("SELECT whatsapp_phone FROM users WHERE id = ?").get(userId) as
-    | { whatsapp_phone: string | null }
-    | undefined;
+export async function getWhatsappPhone(db: Db, userId: number): Promise<string | null> {
+  const row = await db
+    .prepare("SELECT whatsapp_phone FROM users WHERE id = ?")
+    .get<{ whatsapp_phone: string | null }>(userId);
   return row?.whatsapp_phone ?? null;
 }
 
@@ -273,7 +275,7 @@ export type OutboxSummary = {
  * records the reason; the same run never retries it, and a later run picks it up.
  */
 export async function deliverOutbox(
-  db: Database.Database,
+  db: Db,
   options: { transport: NotificationTransport; limit?: number; now?: Date },
 ): Promise<OutboxSummary> {
   const summary: OutboxSummary = { delivered: 0, retried: 0, failed: 0 };
@@ -290,15 +292,15 @@ export async function deliverOutbox(
      WHERE id = ? AND status = 'pending'`,
   );
 
-  for (const notification of pendingNotifications(db, options.limit)) {
+  for (const notification of await pendingNotifications(db, options.limit)) {
     try {
       await options.transport(notification);
-      if (markSent.run(sentAt, notification.id).changes > 0) summary.delivered += 1;
+      if ((await markSent.run(sentAt, notification.id)).changes > 0) summary.delivered += 1;
     } catch (error) {
       const attempts = notification.attempts + 1;
       const exhausted = attempts >= MAX_DELIVERY_ATTEMPTS;
       const message = error instanceof Error ? error.message : String(error);
-      recordFailure.run(message.slice(0, 300), exhausted ? "failed" : "pending", notification.id);
+      await recordFailure.run(message.slice(0, 300), exhausted ? "failed" : "pending", notification.id);
       if (exhausted) summary.failed += 1;
       else summary.retried += 1;
     }

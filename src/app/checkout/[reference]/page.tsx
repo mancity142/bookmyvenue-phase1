@@ -33,8 +33,8 @@ export default async function CheckoutPage({ params, searchParams }: Props) {
   const query = await searchParams;
   const user = await requireUser(undefined, `${CHECKOUT_PATH}/${reference}`);
 
-  const db = getDb();
-  const view = getCheckoutView(db, reference);
+  const db = await getDb();
+  const view = await getCheckoutView(db, reference);
   if (!view) notFound();
   if (view.renterId !== user.id) redirect("/dashboard");
   if (user.role !== "renter") redirect("/owner");
