@@ -55,6 +55,7 @@ export function applySchema(db: Database.Database) {
       email TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('renter', 'owner', 'admin')),
+      whatsapp_phone TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -213,6 +214,9 @@ export function applySchema(db: Database.Database) {
 
   // Payouts settled by hand record which administrator sent the money.
   ensureColumn(db, "payouts", "paid_by", "INTEGER REFERENCES users(id)");
+
+  // Owners can save a WhatsApp number for outbox alerts.
+  ensureColumn(db, "users", "whatsapp_phone", "TEXT");
 
   // Hosted gateway handles (for example a Razorpay order id and payment id) so a
   // signed webhook can be matched back to the deposit rows it settles.

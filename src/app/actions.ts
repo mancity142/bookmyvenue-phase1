@@ -17,7 +17,7 @@ import {
   validateSlotBooking,
 } from "@/lib/rules";
 import { cityCentre, geocodeVenueAddress } from "@/lib/geo";
-import { markAllNotificationsRead } from "@/lib/notifications";
+import { markAllNotificationsRead, setWhatsappPhone } from "@/lib/notifications";
 import { settlePayout } from "@/lib/payouts";
 import { parseCommissionPercent, setCommissionBps } from "@/lib/settings";
 import { availabilityKey, slotLocker } from "@/lib/slots";
@@ -149,6 +149,18 @@ export async function markNotificationsReadAction() {
   markAllNotificationsRead(getDb(), user.id);
   revalidatePath("/owner");
   redirect(user.role === "owner" ? "/owner" : homeFor(user.role));
+}
+
+/** Saves the owner's WhatsApp number for outbox alerts; an empty value clears it. */
+export async function saveWhatsappPhoneAction(form: FormData) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== "owner") redirect("/login?next=/owner");
+
+  const saved = setWhatsappPhone(getDb(), user.id, text(form, "whatsappPhone"));
+  if (!saved.ok) fail("/owner", saved.message);
+
+  revalidatePath("/owner");
+  redirect("/owner?whatsapp=1");
 }
 
 export async function payDepositAction(form: FormData) {
