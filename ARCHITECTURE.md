@@ -164,6 +164,22 @@ payment row.
   that was already queued; `src/lib/ledger.ts` reports the split from the stored payout row rather
   than recomputing it.
 
+### 3c. Venue editing and calendar blocks
+
+`updateVenue` and `validateVenueDetails` in `src/lib/rules.ts` own listing edits; create and edit
+share the same validation. The owning owner is checked in the server action (`updateVenueAction`)
+and again in the rule. An edit keeps the slug and the moderation status, replaces the cover photo
+only when a new file is uploaded, and re-geocodes only when the address or city changed.
+
+A calendar block is one whole date in `venue_blocks`, keyed `UNIQUE(venue_id, date)` and kept
+apart from `bookings`, so the live-slot partial unique index is untouched. `blockVenueDate` and
+`unblockVenueDate` reject anyone who does not own the venue, refuse invalid or past dates (on
+block) and take an optional reason; blocking the same date twice updates the reason. `isDateBlocked`
+is checked in `createBookingGroup` and `createBookingRequest`, and `POST /api/bookings` returns `422`
+before the group is created. The venue page renders every slot of a blocked day as **Blocked**, and
+`GET /api/venues/[slug]/availability` sets `available: false` and `blocked: true`. Blocking or
+removing a block forgets the availability cache key for that date.
+
 ---
 
 ## 4. JSON API
@@ -171,7 +187,7 @@ payment row.
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/api/venues` | public | `q, city, type, capacity, price, amenity, sort, limit`; `near=lat,lng` adds `distance_km` and sorts by proximity |
-| GET | `/api/venues/[slug]/availability?date=` | public | Cached slot states + price for one day |
+| GET | `/api/venues/[slug]/availability?date=` | public | Cached slot states, `blocked` flag and price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for an owner's received requests |
 | POST | `/api/bookings` | session (renter) | Requires `Idempotency-Key`; creates a multi-slot request |
 
@@ -244,6 +260,7 @@ idempotency_keys   key + user_id (PK), endpoint, request_hash, status, status_co
 notifications      id, user_id → users, kind, dedupe_key, subject, body, action_url,
                    status: pending|sent|failed, attempts, last_error, created_at,
                    sent_at, read_at, UNIQUE(user_id, kind, dedupe_key)
+venue_blocks       id, venue_id → venues, date, reason, created_at, UNIQUE(venue_id, date)
 reviews            id, venue_id, user_id, rating 1–5, comment, UNIQUE(venue_id, user_id)
 ```
 
@@ -321,7 +338,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 209 tests over 47 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 216 tests over 50 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
@@ -329,7 +346,9 @@ geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and
 moderation visibility, hold expiry (deadlines, whole-group release, deposits refunded once, and
 the table rebuild against a pre-expiry database), and notifications (one row per request, owner
 only, per-user read state, once-only delivery, retries and the attempt limit, boot backfill,
-Resend and WhatsApp transports with a stubbed HTTP call, WhatsApp number validation).
+Resend and WhatsApp transports with a stubbed HTTP call, WhatsApp number validation), and venue
+administration (listing edits, ownership checks, calendar blocks rejecting requests and freeing
+the date again).
 
 Not covered automatically: a live Redis server (the adapter is unit-tested with a stub and the
 in-memory client; point `REDIS_URL` at Redis for an integration run), the public Nominatim endpoint,
