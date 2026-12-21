@@ -14,7 +14,8 @@ import {
  * deposit queues one payout row. The row stays `pending` until an administrator
  * marks the bank/UPI transfer complete on the admin ledger (or, in the demo, the
  * sweep in `npm run payouts` settles it for past events). A real provider settles
- * through its transfer API; the ledger already holds the amount and the owner.
+ * through its transfer API, and its signed status webhooks reopen a paid row when a
+ * transfer fails or is reversed, or cancel it when the guest was already refunded.
  *
  * Transactions are recorded here rather than recomputed on every page load so
  * the owner studio and the admin view read one source of truth.
@@ -371,6 +372,178 @@ export async function transferDuePayouts(
   }
 
   return { due: due.length, sent, failed, skipped };
+}
+
+/* -------------------------------------------------------- payout webhooks */
+
+export const PAYOUT_PROCESSED_EVENT = "payout.processed";
+export const PAYOUT_FAILURE_EVENTS = ["payout.failed", "payout.reversed", "payout.rejected"] as const;
+export const PAYOUT_HANDLED_EVENTS: readonly string[] = [
+  PAYOUT_PROCESSED_EVENT,
+  ...PAYOUT_FAILURE_EVENTS,
+];
+
+export type PayoutWebhookOutcome = "paid" | "reopened" | "cancelled" | "ignored";
+
+export type PayoutWebhookResult = {
+  handled: boolean;
+  duplicate: boolean;
+  outcome: PayoutWebhookOutcome;
+  payoutId: number | null;
+};
+
+export type PayoutTransferEvent = {
+  type: string;
+  transferId: string;
+  referenceId?: string | null;
+  reason?: string | null;
+};
+
+type PayoutMatch = {
+  id: number;
+  status: PayoutStatus;
+  reference: string | null;
+  booking_status: string;
+  payment_status: string;
+  has_refund: number;
+};
+
+const PAYOUT_MATCH_SELECT = `
+  SELECT p.id, p.status, p.reference, b.status AS booking_status, b.payment_status,
+         EXISTS (
+           SELECT 1 FROM payments pay WHERE pay.booking_id = p.booking_id AND pay.status = 'refunded'
+         ) AS has_refund
+  FROM payouts p JOIN bookings b ON b.id = p.booking_id
+`;
+
+/**
+ * Finds the payout a transfer event belongs to. A paid row is matched by its stored
+ * transfer id. When that write was lost, the `bmv-payout-<id>` reference still finds a
+ * pending row with no reference; a row owned by a newer transfer is left alone, so a
+ * late event for an old transfer cannot reopen it.
+ */
+function findPayoutForTransfer(
+  db: Database.Database,
+  transferId: string,
+  referenceId: string | null | undefined,
+): PayoutMatch | null {
+  const byReference = db
+    .prepare(`${PAYOUT_MATCH_SELECT} WHERE p.reference = ?`)
+    .get(transferId) as PayoutMatch | undefined;
+  if (byReference) return byReference;
+
+  const match = /^bmv-payout-(\d+)$/.exec(referenceId ?? "");
+  if (!match) return null;
+  const byId = db
+    .prepare(`${PAYOUT_MATCH_SELECT} WHERE p.id = ?`)
+    .get(Number(match[1])) as PayoutMatch | undefined;
+  if (!byId || byId.reference !== null) return null;
+  return byId;
+}
+
+function payoutFailureMessage(type: string, reason: string | null | undefined): string {
+  const label =
+    type === "payout.reversed"
+      ? "Payout was reversed"
+      : type === "payout.rejected"
+        ? "Payout was rejected"
+        : "Payout failed";
+  const detail = (reason ?? "").trim();
+  return detail ? `${label}: ${detail.slice(0, 200)}` : label;
+}
+
+/**
+ * Applies one verified RazorpayX payout status event.
+ *
+ * - `payout.processed` keeps (or marks) the payout `paid` with the transfer id.
+ * - `payout.failed`, `payout.reversed` and `payout.rejected` reopen a paid payout to
+ *   `pending` with the reason in `last_error`, so the next sweep retries. If the guest
+ *   deposit was already refunded (or the booking is cancelled, declined or expired),
+ *   the payout is `cancelled` with the reason recorded instead: the refund is kept and
+ *   the owner is not paid again for a refunded booking.
+ * - Every other event, and any event for a transfer that is not ours or was replaced by
+ *   a newer transfer, is acknowledged and ignored.
+ *
+ * The delivery is appended to `payout_events` with its outcome.
+ */
+export function applyPayoutWebhook(
+  db: Database.Database,
+  event: PayoutTransferEvent,
+): PayoutWebhookResult {
+  const transferId = event.transferId.trim();
+  const record = (payoutId: number | null, outcome: PayoutWebhookOutcome) => {
+    db.prepare(
+      "INSERT INTO payout_events (transfer_id, event, payout_id, outcome) VALUES (?, ?, ?, ?)",
+    ).run(transferId, event.type, payoutId, outcome);
+  };
+  const ignored = (payoutId: number | null = null, duplicate = false): PayoutWebhookResult => ({
+    handled: false,
+    duplicate,
+    outcome: "ignored",
+    payoutId,
+  });
+
+  if (!transferId || !PAYOUT_HANDLED_EVENTS.includes(event.type)) return ignored();
+
+  const match = findPayoutForTransfer(db, transferId, event.referenceId);
+  if (!match) {
+    record(null, "ignored");
+    return ignored();
+  }
+
+  if (event.type === PAYOUT_PROCESSED_EVENT) {
+    if (match.status === "paid") {
+      record(match.id, "paid");
+      return { handled: true, duplicate: true, outcome: "paid", payoutId: match.id };
+    }
+    if (match.status === "pending") {
+      db.prepare(
+        `UPDATE payouts SET status = 'paid', reference = ?, paid_at = datetime('now'), last_error = NULL
+         WHERE id = ? AND status = 'pending'`,
+      ).run(transferId, match.id);
+      record(match.id, "paid");
+      return { handled: true, duplicate: false, outcome: "paid", payoutId: match.id };
+    }
+    record(match.id, "ignored");
+    return ignored(match.id);
+  }
+
+  // Failure, reversal or rejection of a transfer.
+  const base = payoutFailureMessage(event.type, event.reason);
+  if (match.status === "pending") {
+    // Already owed again; keep the row pending and refresh the reason.
+    db.prepare("UPDATE payouts SET last_error = ? WHERE id = ? AND status = 'pending'").run(
+      base.slice(0, 300),
+      match.id,
+    );
+    record(match.id, "ignored");
+    return ignored(match.id, true);
+  }
+  if (match.status !== "paid") {
+    record(match.id, "ignored");
+    return ignored(match.id);
+  }
+
+  const refunded =
+    match.payment_status === "refunded" ||
+    Boolean(match.has_refund) ||
+    ["cancelled", "declined", "expired"].includes(match.booking_status);
+
+  if (refunded) {
+    db.prepare(
+      `UPDATE payouts SET status = 'cancelled', paid_at = NULL, reference = NULL, last_error = ?
+       WHERE id = ? AND status = 'paid'`,
+    ).run(`${base}. The guest deposit was refunded, so the payout is cancelled.`.slice(0, 300), match.id);
+    record(match.id, "cancelled");
+    return { handled: true, duplicate: false, outcome: "cancelled", payoutId: match.id };
+  }
+
+  db.prepare(
+    `UPDATE payouts SET status = 'pending', paid_at = NULL, reference = NULL, last_error = ?
+     WHERE id = ? AND status = 'paid'`,
+  ).run(base.slice(0, 300), match.id);
+  record(match.id, "reopened");
+  return { handled: true, duplicate: false, outcome: "reopened", payoutId: match.id };
 }
 
 export type PayoutSweep = { due: number; settled: number };
