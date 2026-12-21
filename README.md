@@ -21,6 +21,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 - Filter by city, space type, minimum guests, maximum price, amenity and sort order
 - See a 7-day availability grid per venue — morning, afternoon and evening slots
 - Request one or more slots for the same day in a single request, with guest count and a note
+- Request a full day — all three slots as one group, billed as three slots
 - See each venue on an OpenStreetMap map, and sort search results by distance from a point
 - Track requests and bookings in a guest dashboard, cancel when plans change
 - Pay a confirmed booking's 25% deposit at `/checkout/<reference>`; the demo provider settles it
@@ -30,7 +31,8 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 **For venue owners**
 
 - Publish a listing with photos, description, capacity, price and amenities
-- Edit a listing after publishing and block whole dates on the calendar
+- Edit a listing after publishing, set which weekdays it is open and block whole dates on the
+  calendar
 - Every new listing enters a moderation queue before it appears in search
 - Accept or decline a whole multi-slot request; confirmed bookings block those slots
 - Get a notification the moment a guest requests a slot — in the owner studio inbox and
@@ -59,6 +61,8 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 | Retrying `POST /api/bookings` with the same `Idempotency-Key` returns the original booking | `src/lib/idempotency.ts` |
 | Concurrent requests for a slot are serialised by a Redis lock before the insert | `src/lib/slots.ts` |
 | A date blocked by the owner rejects new requests | `blockVenueDate`, `createBookingGroup`, `POST /api/bookings` |
+| A closed weekday rejects new requests with a clear message | `isVenueClosedOn`, `validateSlotBooking`, `POST /api/bookings` |
+| A full-day request holds all three slots as one group; a clash on any slot rolls the day back | `normaliseSlots`, `createBookingGroup` |
 | Only the owning owner can edit a listing or block dates on it | `updateVenue`, `blockVenueDate`, `unblockVenueDate` |
 
 Server actions and the JSON API both call the same rule functions, so all of the above runs on the
@@ -69,9 +73,9 @@ server — the UI never decides permissions, and neither entry point can drift f
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/api/venues` | public | Filters plus `near=lat,lng` for distance sorting |
-| GET | `/api/venues/[slug]/availability?date=` | public | Slot states and per-slot price for one day |
+| GET | `/api/venues/[slug]/availability?date=` | public | Slot states, `closed` and `blocked` flags and per-slot price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for received ones |
-| POST | `/api/bookings` | session (guest) | Multi-slot request, requires `Idempotency-Key` |
+| POST | `/api/bookings` | session (guest) | Multi-slot request, requires `Idempotency-Key`; `slots: ["full-day"]` holds all three slots |
 | POST | `/api/payments/checkout` | session (guest) | Opens/reuses the deposit checkout for `{ groupId }` |
 
 ```bash
@@ -176,7 +180,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 216 tests in 50 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 223 tests in 52 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -210,9 +214,12 @@ so there is one implementation to keep honest:
   types, capped at 50%, and applied when a deposit is captured so a later rate change never
   rewrites an existing payout; the admin ledger shows the split, totals the commission and marks
   a manual payout complete once, with its transfer reference
-- An owner edits only their own venue (name, price, capacity, amenities, photo) and blocks
-  dates on it; a blocked date rejects new single and multi-slot requests and queues no
+- An owner edits only their own venue (name, price, capacity, amenities, photo, open days) and
+  blocks dates on it; a blocked date rejects new single and multi-slot requests and queues no
   notification, removing the block frees the date, and another owner gets a not-found error
+- A venue closed on a weekday rejects validation and booking attempts with a clear message and
+  holds nothing; a full-day request expands to one group with a row for every slot, clashes with
+  a single-slot hold and rolls the whole day back
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
 request and on `main`.
@@ -259,7 +266,8 @@ data/                           # SQLite database at runtime (git-ignored)
 ```
 users (id, name, email, password_hash, role: renter|owner|admin)
 venues (id, owner_id → users, slug, name, tagline, description, type, city, address,
-        capacity, price_per_slot, amenities JSON, image, latitude, longitude,
+        capacity, price_per_slot, amenities JSON, image, open_weekdays (comma-separated
+        weekday numbers, all seven by default), latitude, longitude,
         status: pending|approved|rejected)
 bookings (id, venue_id, renter_id, date, slot, guests, total, group_id, note,
           status: pending|confirmed|declined|cancelled|expired, expires_at,
@@ -544,13 +552,24 @@ in the owner studio). The form changes the details, amenities, price and cover p
 never changes, so shared links keep working, and an approved listing stays approved. Only the
 owning owner can open the page or submit the action; another owner gets a 404.
 
+The form also sets **Open days**, the weekdays the venue takes bookings (all seven by default).
+A date that falls on a closed weekday is rejected by `validateBookingRequest`,
+`validateSlotBooking`, `createBookingRequest` and `createBookingGroup` with a clear message;
+`POST /api/bookings` returns `422`. The venue page lists only open days in its upcoming grid and
+names the closed weekdays, and `GET /api/venues/<slug>/availability` sets `closed: true` and
+`available: false` for every slot on a closed weekday.
+
 The same page holds **Block dates**. A block is a whole date stored in `venue_blocks`, apart
 from bookings, so the live-slot unique index is not touched. A blocked date shows as
-**Blocked** in the venue's 7-day grid, `available: false` with `blocked: true` in
+**Blocked** in the venue's upcoming grid, `available: false` with `blocked: true` in
 `GET /api/venues/<slug>/availability`, and any new request for it is rejected with a clear
 message (server action and `POST /api/bookings`, which returns `422`). Removing the block
 frees the date again. Requests already held keep their slots until the owner declines or the
 guest cancels.
+
+A guest can also request a **full day** (the `full-day` pseudo-slot in a form or API call). It
+expands to all three slots in one group, priced as three slots, so a single-slot hold anywhere
+that day clashes and the whole group rolls back.
 
 ### Maps and location
 
@@ -590,11 +609,11 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
   with the webhook, Resend and console fallbacks
 - [x] Stripe adapter: hosted Checkout Session, signed webhook (capture and refund), demo fallback
 - [x] Owner venue editing and calendar blocks, rejecting bookings on blocked dates
+- [x] Recurring open weekdays and full-day holds (all three slots as one group)
 
 **Phase 2 candidates** — tracked as issues in this repository
 
 - Owner payout transfers through a payment provider's payout API (the ledger is shipped)
-- Recurring availability and full-day hold rules
 
 ---
 

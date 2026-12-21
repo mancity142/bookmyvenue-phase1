@@ -61,8 +61,9 @@ That is what lets the same booking logic be called from a form and from `POST /a
 A request for `morning + evening` on one date:
 
 1. **Authenticate and validate.** Session cookie → `getCurrentUser()`; the role must be `renter`.
-   `validateSlotBooking` checks the date is a real calendar day today or later, slots are known and
-   distinct (max three), and guests are within `1..capacity`.
+   `validateSlotBooking` checks the date is a real calendar day today or later, the venue is open on
+   that weekday, slots are known and distinct (max three, with `full-day` expanding to all three),
+   and guests are within `1..capacity`.
 2. **Take slot locks.** `slotLocker().acquire(["lock:<venueId>:<date>:<slot>", …])` issues
    `SET key token PX 10000 NX` per slot. If any slot is held, every lock already taken is released
    and the request fails with a retry message. This serialises competing requests across processes.
@@ -180,6 +181,24 @@ before the group is created. The venue page renders every slot of a blocked day 
 `GET /api/venues/[slug]/availability` sets `available: false` and `blocked: true`. Blocking or
 removing a block forgets the availability cache key for that date.
 
+### 3d. Recurring availability and full-day holds
+
+`venues.open_weekdays` stores the weekdays a venue takes bookings as comma-separated JavaScript
+weekday numbers (`0` = Sunday), all seven by default so demo data and existing listings show a
+full week. Owners set them on the venue edit page; `validateOpenWeekdays` rejects an empty or
+invalid list. `parseOpenWeekdays`, `formatOpenWeekdays` and `isVenueOpenOn` in `src/lib/rules.ts`
+handle the stored form, and `isVenueClosedOn` reads the row for a date. `validateBookingRequest`,
+`validateSlotBooking`, `createBookingRequest` and `createBookingGroup` reject a closed weekday
+with `CLOSED_DAY_MESSAGE`; `POST /api/bookings` returns `422`. The venue page filters its
+upcoming grid to open days and names closed weekdays, and `GET /api/venues/[slug]/availability`
+returns `closed: true` with every slot `available: false`. `venue_blocks` (section 3c) remains the
+one-off closed date.
+
+A full-day hold is the pseudo-slot `full-day`. `normaliseSlots` expands it to all three slot ids,
+so a full-day request is one booking group with one row per slot, priced as three slots. The
+existing partial unique index (`bookings_live_slot`) then makes a full-day request clash with any
+single-slot hold that day, and the all-or-nothing transaction rolls the whole group back.
+
 ---
 
 ## 4. JSON API
@@ -187,9 +206,9 @@ removing a block forgets the availability cache key for that date.
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/api/venues` | public | `q, city, type, capacity, price, amenity, sort, limit`; `near=lat,lng` adds `distance_km` and sorts by proximity |
-| GET | `/api/venues/[slug]/availability?date=` | public | Cached slot states, `blocked` flag and price for one day |
+| GET | `/api/venues/[slug]/availability?date=` | public | Cached slot states, `closed` and `blocked` flags and price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for an owner's received requests |
-| POST | `/api/bookings` | session (renter) | Requires `Idempotency-Key`; creates a multi-slot request |
+| POST | `/api/bookings` | session (renter) | Requires `Idempotency-Key`; creates a multi-slot request (`full-day` holds all three slots) |
 
 Example:
 
@@ -241,7 +260,8 @@ replicas. The database constraint keeps correctness in that case.
 users              id, name, email UNIQUE COLLATE NOCASE, password_hash, role, whatsapp_phone,
                    created_at
 venues             id, owner_id → users, slug UNIQUE, name, tagline, description, type, city,
-                   address, capacity, price_per_slot, amenities JSON, image,
+                   address, capacity, price_per_slot, amenities JSON, image, open_weekdays
+                   (comma-separated weekday numbers, all seven by default),
                    latitude, longitude, status: pending|approved|rejected
 bookings           id, venue_id → venues, renter_id → users, date, slot, guests, total,
                    group_id, status: pending|confirmed|declined|cancelled|expired,
@@ -338,7 +358,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 216 tests over 50 suites with the Node test runner against an in-memory SQLite
+`npm test` runs 223 tests over 52 suites with the Node test runner against an in-memory SQLite
 fixture (`tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
@@ -348,7 +368,8 @@ the table rebuild against a pre-expiry database), and notifications (one row per
 only, per-user read state, once-only delivery, retries and the attempt limit, boot backfill,
 Resend and WhatsApp transports with a stubbed HTTP call, WhatsApp number validation), and venue
 administration (listing edits, ownership checks, calendar blocks rejecting requests and freeing
-the date again).
+the date again), recurring open weekdays (parsing, validation, rejecting requests on closed days)
+and full-day holds (expansion to three slots, clash with a single-slot hold, rollback).
 
 Not covered automatically: a live Redis server (the adapter is unit-tested with a stub and the
 in-memory client; point `REDIS_URL` at Redis for an integration run), the public Nominatim endpoint,
