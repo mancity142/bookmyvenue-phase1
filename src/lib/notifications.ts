@@ -44,6 +44,8 @@ export type Notification = {
   read_at: string | null;
   /** Joined for delivery only; the in-app inbox does not need it. */
   recipient_email?: string | null;
+  /** Also joined for delivery; the WhatsApp channel sends to this number. */
+  recipient_phone?: string | null;
 };
 
 export type BookingRequestNotice = {
@@ -200,7 +202,7 @@ export function markAllNotificationsRead(
 export function pendingNotifications(db: Database.Database, limit = DELIVERY_BATCH): Notification[] {
   return db
     .prepare(
-      `SELECT n.*, u.email AS recipient_email
+             `SELECT n.*, u.email AS recipient_email, u.whatsapp_phone AS recipient_phone
        FROM notifications n
        JOIN users u ON u.id = n.user_id
        WHERE n.status = 'pending'
@@ -214,6 +216,46 @@ export function pendingNotificationCount(db: Database.Database): number {
     .prepare("SELECT COUNT(*) AS n FROM notifications WHERE status = 'pending'")
     .get() as { n: number };
   return row.n;
+}
+
+export type PhoneResult = { ok: true; value: string | null } | { ok: false; message: string };
+
+/**
+ * Normalises a WhatsApp number to E.164 (`+<country code><number>`). Spaces, dashes,
+ * dots and brackets are ignored; an empty value clears the number.
+ */
+export function validateWhatsappPhone(input: string): PhoneResult {
+  const trimmed = input.trim();
+  if (!trimmed) return { ok: true, value: null };
+
+  const digits = trimmed.replace(/[\s().-]/g, "");
+  if (!/^\+?\d{10,15}$/.test(digits)) {
+    return {
+      ok: false,
+      message: "Enter a WhatsApp number with country code, e.g. +91 98765 43210.",
+    };
+  }
+  return { ok: true, value: `+${digits.replace(/^\+/, "")}` };
+}
+
+/** Saves the owner's WhatsApp number; an invalid value leaves the stored one alone. */
+export function setWhatsappPhone(
+  db: Database.Database,
+  userId: number,
+  input: string,
+): PhoneResult {
+  const parsed = validateWhatsappPhone(input);
+  if (!parsed.ok) return parsed;
+
+  db.prepare("UPDATE users SET whatsapp_phone = ? WHERE id = ?").run(parsed.value, userId);
+  return parsed;
+}
+
+export function getWhatsappPhone(db: Database.Database, userId: number): string | null {
+  const row = db.prepare("SELECT whatsapp_phone FROM users WHERE id = ?").get(userId) as
+    | { whatsapp_phone: string | null }
+    | undefined;
+  return row?.whatsapp_phone ?? null;
 }
 
 export type NotificationTransport = (notification: Notification) => void | Promise<void>;
@@ -318,6 +360,56 @@ export function emailTransport(
   };
 }
 
+/** Meta's WhatsApp Cloud API; one template message per notification, no SDK needed. */
+export const WHATSAPP_API_BASE = "https://graph.facebook.com/v21.0";
+
+/** The approved template must have two body parameters: the subject and the body. */
+export const WHATSAPP_TEMPLATE_NAME = "booking_request";
+export const WHATSAPP_TEMPLATE_LANGUAGE = "en";
+
+/**
+ * Sends one WhatsApp template message per notification through the Cloud API. Meta
+ * wants the number in international format without the plus, so the saved `+` is
+ * dropped. A missing number or a non-2xx response throws, so `deliverOutbox` keeps
+ * the row pending and records the reason.
+ */
+export function whatsappTransport(
+  options: { token: string; phoneId: string },
+  fetchImpl: typeof fetch = fetch,
+): NotificationTransport {
+  return async (notification) => {
+    const to = notification.recipient_phone?.trim().replace(/^\+/, "");
+    if (!to) throw new Error("The notification has no WhatsApp number.");
+
+    const response = await fetchImpl(`${WHATSAPP_API_BASE}/${options.phoneId}/messages`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${options.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to,
+        type: "template",
+        template: {
+          name: WHATSAPP_TEMPLATE_NAME,
+          language: { code: WHATSAPP_TEMPLATE_LANGUAGE },
+          components: [
+            {
+              type: "body",
+              parameters: [
+                { type: "text", text: notification.subject },
+                { type: "text", text: notification.body },
+              ],
+            },
+          ],
+        },
+      }),
+    });
+    if (!response.ok) throw new Error(`WhatsApp provider returned HTTP ${response.status}`);
+  };
+}
+
 /** Development fallback: print what would have been sent. */
 export function consoleTransport(
   write: (line: string) => void = (line) => console.log(line),
@@ -333,7 +425,7 @@ export function consoleTransport(
 /** The transport the app and the CLI use for this environment. */
 export function outboxTransport(
   env: Record<string, string | undefined> = process.env,
-): { transport: NotificationTransport; channel: "webhook" | "email" | "console" } {
+): { transport: NotificationTransport; channel: "webhook" | "email" | "whatsapp" | "console" } {
   const url = env.NOTIFY_WEBHOOK_URL?.trim();
   if (url) return { transport: webhookTransport(url), channel: "webhook" };
 
@@ -344,6 +436,17 @@ export function outboxTransport(
       throw new Error("Set NOTIFY_EMAIL_FROM to a verified sender address when RESEND_API_KEY is set.");
     }
     return { transport: emailTransport({ apiKey, from }), channel: "email" };
+  }
+
+  const whatsappToken = env.WHATSAPP_TOKEN?.trim();
+  if (whatsappToken) {
+    const phoneId = env.WHATSAPP_PHONE_ID?.trim();
+    if (!phoneId) {
+      throw new Error(
+        "Set WHATSAPP_PHONE_ID to your WhatsApp Cloud API phone number id when WHATSAPP_TOKEN is set.",
+      );
+    }
+    return { transport: whatsappTransport({ token: whatsappToken, phoneId }), channel: "whatsapp" };
   }
 
   return { transport: consoleTransport(), channel: "console" };

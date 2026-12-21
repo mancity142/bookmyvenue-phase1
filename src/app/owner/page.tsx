@@ -1,10 +1,10 @@
 import Link from "next/link";
-import { markNotificationsReadAction, respondToBookingAction } from "@/app/actions";
+import { markNotificationsReadAction, respondToBookingAction, saveWhatsappPhoneAction } from "@/app/actions";
 import StatusBadge from "@/components/StatusBadge";
 import { requireUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { formatDate, formatPrice, formatShortDate, slotLabel } from "@/lib/format";
-import { listNotifications, unreadNotificationCount } from "@/lib/notifications";
+import { getWhatsappPhone, listNotifications, unreadNotificationCount } from "@/lib/notifications";
 import { listPayouts, payoutSummary, type Payout } from "@/lib/payouts";
 import {
   getOwnerBookings,
@@ -67,6 +67,7 @@ export default async function OwnerPage({ searchParams }: Props) {
   const live = venues.filter((venue) => venue.status === "approved").length;
   const notices = listNotifications(getDb(), user.id);
   const unread = unreadNotificationCount(getDb(), user.id);
+  const whatsappPhone = getWhatsappPhone(getDb(), user.id);
   const payouts = listPayouts(getDb(), user.id);
   const payoutTotals = payoutSummary(getDb(), user.id);
   const payoutsByBooking = new Map(payouts.map((payout) => [payout.booking_id, payout]));
@@ -94,6 +95,11 @@ export default async function OwnerPage({ searchParams }: Props) {
       {one(query.answered) && (
         <div className="alert alert--success" style={{ marginTop: "1.5rem" }}>
           Response saved — the guest can see the updated status.
+        </div>
+      )}
+      {one(query.whatsapp) && (
+        <div className="alert alert--success" style={{ marginTop: "1.5rem" }}>
+          WhatsApp number saved.
         </div>
       )}
       {one(query.error) && (
@@ -142,6 +148,26 @@ export default async function OwnerPage({ searchParams }: Props) {
             {unread === 0 ? "All read" : `${unread} unread`}
           </span>
         </div>
+
+        <form action={saveWhatsappPhoneAction} className="panel" style={{ marginBottom: "1rem" }}>
+          <div
+            className="row"
+            style={{ gap: "0.75rem", alignItems: "flex-end", flexWrap: "wrap" }}
+          >
+            <label className="field" style={{ margin: 0, flex: "1 1 16rem" }}>
+              <span>WhatsApp number for alerts (with country code)</span>
+              <input
+                name="whatsappPhone"
+                type="tel"
+                defaultValue={whatsappPhone ?? ""}
+                placeholder="+91 98765 43210"
+              />
+            </label>
+            <button type="submit" className="button button--ghost button--small">
+              Save number
+            </button>
+          </div>
+        </form>
 
         {notices.length === 0 ? (
           <div className="notice">

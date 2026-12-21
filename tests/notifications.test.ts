@@ -4,6 +4,7 @@ import {
   backfillRequestNotifications,
   deliverOutbox,
   emailTransport,
+  getWhatsappPhone,
   listNotifications,
   markAllNotificationsRead,
   MAX_DELIVERY_ATTEMPTS,
@@ -12,7 +13,12 @@ import {
   pendingNotificationCount,
   pendingNotifications,
   RESEND_API_URL,
+  setWhatsappPhone,
   unreadNotificationCount,
+  validateWhatsappPhone,
+  whatsappTransport,
+  WHATSAPP_API_BASE,
+  WHATSAPP_TEMPLATE_NAME,
   type BookingRequestNotice,
 } from "../src/lib/notifications";
 import { createBookingGroup, createBookingRequest } from "../src/lib/rules";
@@ -305,7 +311,123 @@ describe("owner notifications for booking requests", () => {
     }
   });
 
-  it("picks the outbox channel: webhook, then Resend email, then console", () => {
+  it("sends a pending notification as a WhatsApp template message", async () => {
+    const fixture = createFixture();
+    try {
+      assert.deepEqual(setWhatsappPhone(fixture.db, fixture.maya, "+91 98765 43210"), {
+        ok: true,
+        value: "+919876543210",
+      });
+      await request(fixture);
+      const [queued] = pendingNotifications(fixture.db);
+      assert.equal(queued.recipient_phone, "+919876543210");
+
+      const calls: { url: string; init?: RequestInit }[] = [];
+      const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(url), init });
+        return new Response(JSON.stringify({ messages: [{ id: "wamid.1" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      const summary = await deliverOutbox(fixture.db, {
+        transport: whatsappTransport({ token: "wa_test_token", phoneId: "1234567890" }, fakeFetch),
+      });
+      assert.deepEqual(summary, { delivered: 1, retried: 0, failed: 0 });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, `${WHATSAPP_API_BASE}/1234567890/messages`);
+      assert.equal(calls[0].init?.method, "POST");
+      assert.deepEqual(calls[0].init?.headers, {
+        authorization: "Bearer wa_test_token",
+        "content-type": "application/json",
+      });
+      assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
+        messaging_product: "whatsapp",
+        to: "919876543210",
+        type: "template",
+        template: {
+          name: WHATSAPP_TEMPLATE_NAME,
+          language: { code: "en" },
+          components: [
+            {
+              type: "body",
+              parameters: [
+                { type: "text", text: queued.subject },
+                { type: "text", text: queued.body },
+              ],
+            },
+          ],
+        },
+      });
+      assert.equal(listNotifications(fixture.db, fixture.maya)[0].status, "sent");
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("keeps a row pending when WhatsApp rejects it or the owner saved no number", async () => {
+    const fixture = createFixture();
+    try {
+      setWhatsappPhone(fixture.db, fixture.maya, "+91 98765 43210");
+      await request(fixture);
+      const rejecting = (async () =>
+        new Response(JSON.stringify({ error: { message: "bad template" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch;
+
+      const first = await deliverOutbox(fixture.db, {
+        transport: whatsappTransport({ token: "wa_test_token", phoneId: "1234567890" }, rejecting),
+      });
+      assert.deepEqual(first, { delivered: 0, retried: 1, failed: 0 });
+      const [row] = pendingNotifications(fixture.db);
+      assert.equal(row.status, "pending");
+      assert.equal(row.last_error, "WhatsApp provider returned HTTP 400");
+
+      const noNumber = whatsappTransport(
+        { token: "wa_test_token", phoneId: "1234567890" },
+        (() => {
+          throw new Error("the provider must not be called without a number");
+        }) as unknown as typeof fetch,
+      );
+      await assert.rejects(async () => {
+        await noNumber({ ...row, recipient_phone: null });
+      }, /no WhatsApp number/);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("validates and saves an owner's WhatsApp number", () => {
+    const fixture = createFixture();
+    try {
+      assert.deepEqual(validateWhatsappPhone(""), { ok: true, value: null });
+      assert.deepEqual(validateWhatsappPhone("+91 98765-43210"), {
+        ok: true,
+        value: "+919876543210",
+      });
+      assert.deepEqual(validateWhatsappPhone("9876543210"), { ok: true, value: "+9876543210" });
+      assert.equal(validateWhatsappPhone("12345").ok, false);
+
+      assert.equal(setWhatsappPhone(fixture.db, fixture.maya, "+91 98765 43210").ok, true);
+      assert.equal(getWhatsappPhone(fixture.db, fixture.maya), "+919876543210");
+      assert.equal(getWhatsappPhone(fixture.db, fixture.dev), null);
+
+      assert.equal(setWhatsappPhone(fixture.db, fixture.maya, "not-a-number").ok, false);
+      assert.equal(getWhatsappPhone(fixture.db, fixture.maya), "+919876543210");
+
+      assert.deepEqual(setWhatsappPhone(fixture.db, fixture.maya, "  "), {
+        ok: true,
+        value: null,
+      });
+      assert.equal(getWhatsappPhone(fixture.db, fixture.maya), null);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("picks the outbox channel: webhook, then Resend email, then WhatsApp, then console", () => {
     assert.equal(outboxTransport({}).channel, "console");
     assert.equal(outboxTransport({ NOTIFY_WEBHOOK_URL: "https://relay.test/hook" }).channel, "webhook");
     assert.equal(
@@ -324,6 +446,23 @@ describe("owner notifications for booking requests", () => {
     assert.throws(
       () => outboxTransport({ RESEND_API_KEY: "re_test_key" }),
       /NOTIFY_EMAIL_FROM/,
+    );
+    assert.equal(
+      outboxTransport({ WHATSAPP_TOKEN: "wa_test_token", WHATSAPP_PHONE_ID: "1234567890" }).channel,
+      "whatsapp",
+    );
+    assert.equal(
+      outboxTransport({
+        RESEND_API_KEY: "re_test_key",
+        NOTIFY_EMAIL_FROM: "notify@bookmyvenue.com",
+        WHATSAPP_TOKEN: "wa_test_token",
+        WHATSAPP_PHONE_ID: "1234567890",
+      }).channel,
+      "email",
+    );
+    assert.throws(
+      () => outboxTransport({ WHATSAPP_TOKEN: "wa_test_token" }),
+      /WHATSAPP_PHONE_ID/,
     );
   });
 });
