@@ -173,7 +173,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 206 tests in 47 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 209 tests in 47 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory SQLite database built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -194,7 +194,9 @@ so there is one implementation to keep honest:
   while the owning venue and moderators can still preview them
 - Registration validation, case-insensitive duplicate email detection and scrypt password checks
 - A booking request queues exactly one owner notification, read state is per owner, and the
-  outbox delivers each one once, retries failures and parks them after the attempt limit
+  outbox delivers each one once, retries failures and parks them after the attempt limit;
+  the Resend and WhatsApp transports send with a stub and keep a rejected row pending, and
+  WhatsApp numbers are validated before they are saved
 - A deposit checkout is only opened for the guest who made the request, reopening it reuses the
   same payments, paying it captures every slot once, logs the webhook delivery and queues the
   owner payout; refunds cancel a pending payout and the sweep settles only past events
@@ -484,7 +486,8 @@ against double booking either way.
 Every booking request writes one row to the `notifications` outbox in the same transaction
 as the hold, so an owner never misses a request because a delivery attempt failed later.
 The owner studio shows the newest rows with an unread count and a **Mark all as read**
-action; the row itself stays `pending` until something delivers it.
+action; the row itself stays `pending` until something delivers it. The same panel holds
+the owner's WhatsApp number for alerts, saved with server-side validation.
 
 Delivery is a transport, not a hard dependency. The channel is picked in this order:
 
@@ -495,7 +498,14 @@ Delivery is a transport, not a hard dependency. The channel is picked in this or
    email through [Resend](https://resend.com)'s HTTP API. `NOTIFY_EMAIL_FROM` must be an
    address on a domain verified in the Resend dashboard. `RESEND_API_KEY` without
    `NOTIFY_EMAIL_FROM` stops `npm run notify` with a clear error instead of parking rows.
-3. Without either, `npm run notify` prints the message to stdout so local runs stay
+3. With `WHATSAPP_TOKEN` and `WHATSAPP_PHONE_ID` set, each pending row is sent as a WhatsApp
+   template message through Meta's WhatsApp Cloud API. The template must be approved in the
+   WhatsApp Manager and named `booking_request`, with two body parameters: the subject and
+   the body. The owner saves their number with country code in the owner studio. The
+   recipient needs the number on file; without one the row stays pending with a clear error.
+   `WHATSAPP_TOKEN` without `WHATSAPP_PHONE_ID` stops `npm run notify` with a clear error.
+   The number is stored on `users.whatsapp_phone`.
+4. Without any of them, `npm run notify` prints the message to stdout so local runs stay
    inspectable.
 
 | Variable | Required | Notes |
@@ -503,6 +513,8 @@ Delivery is a transport, not a hard dependency. The channel is picked in this or
 | `NOTIFY_WEBHOOK_URL` | no | HTTP endpoint that receives one JSON body per notification |
 | `RESEND_API_KEY` | for email | Resend API key (`re_…`), used only on the server |
 | `NOTIFY_EMAIL_FROM` | for email | Verified sender, e.g. `BookMyVenue <notify@your-domain.com>` |
+| `WHATSAPP_TOKEN` | for WhatsApp | WhatsApp Cloud API access token, used only on the server |
+| `WHATSAPP_PHONE_ID` | for WhatsApp | Phone number id of the sending WhatsApp business number |
 
 ```bash
 npm run notify     # drain the outbox once; run it from cron or a timer
@@ -552,13 +564,14 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Razorpay adapter: order creation, signed webhook (captured and refunded), demo fallback
 - [x] Email delivery through Resend for the notification outbox, with the webhook and console
   fallbacks
+- [x] WhatsApp template delivery through Meta's WhatsApp Cloud API for the notification outbox,
+  with the webhook, Resend and console fallbacks
 - [x] Stripe adapter: hosted Checkout Session, signed webhook (capture and refund), demo fallback
 
 **Phase 2 candidates** — tracked as issues in this repository
 
 - Owner payout transfers through a payment provider's payout API (the ledger is shipped)
 - Recurring availability and full-day hold rules
-- A WhatsApp provider wired to the notification outbox (email is shipped)
 - Venue editing and calendar blocking for owners
 
 ---
