@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { authenticate, createSession, destroySession, getCurrentUser, homeFor, type Role } from "@/lib/auth";
 import { payDeposit } from "@/lib/checkout";
-import { getDb } from "@/lib/db";
+import { getDb, WEEKDAYS } from "@/lib/db";
 import { hashPassword } from "@/lib/password";
 import { getVenueById } from "@/lib/queries";
 import {
@@ -229,6 +229,8 @@ export async function createVenueAction(form: FormData) {
     capacity: Number(text(form, "capacity")),
     price: Number(text(form, "price")),
     amenities: form.getAll("amenities"),
+    // New listings open every day; the edit page changes the open days.
+    openWeekdays: WEEKDAYS.map((day) => day.id),
   });
   if (!validation.ok) fail("/owner/venues/new", validation.message);
   const details = validation.value;
@@ -308,6 +310,7 @@ export async function updateVenueAction(form: FormData) {
     capacity: Number(text(form, "capacity")),
     price: Number(text(form, "price")),
     amenities: form.getAll("amenities"),
+    openWeekdays: form.getAll("openWeekdays"),
     image: uploaded,
     latitude: point?.latitude ?? null,
     longitude: point?.longitude ?? null,

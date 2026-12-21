@@ -57,7 +57,23 @@ export function emailTaken(db: Database.Database, email: string): boolean {
 
 /* ---------------------------------------------------------------- bookings */
 
-export type BookableVenue = { id: number; capacity: number; price: number; status: string };
+export type BookableVenue = {
+  id: number;
+  capacity: number;
+  price: number;
+  status: string;
+  /** Weekday numbers the venue is open; omitted means open every day. */
+  openWeekdays?: number[];
+};
+
+/** Pseudo-slot a guest can request to hold the whole day as one group. */
+export const FULL_DAY_SLOT = "full-day";
+
+/** The three slots a full-day request holds, so the unique index guards every one. */
+export const FULL_DAY_SLOTS: string[] = SLOTS.map((slot) => slot.id);
+
+export const CLOSED_DAY_MESSAGE =
+  "That venue is closed on this weekday. Pick another date.";
 
 export type BookingDraft = { date: string; slot: string; guests: number };
 
@@ -68,6 +84,54 @@ export function isCalendarDate(value: string): boolean {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+/** JavaScript weekday number for a YYYY-MM-DD date (0 = Sunday, 6 = Saturday). */
+export function dateWeekday(date: string): number {
+  return new Date(`${date}T00:00:00Z`).getUTCDay();
+}
+
+/** Parses the stored comma-separated weekday numbers, all seven when empty. */
+export function parseOpenWeekdays(value: string | null | undefined): number[] {
+  const days = new Set<number>();
+  for (const part of (value ?? "").split(",")) {
+    if (!part.trim()) continue;
+    const day = Number(part.trim());
+    if (Number.isInteger(day) && day >= 0 && day <= 6) days.add(day);
+  }
+  return days.size > 0 ? [...days].sort((a, b) => a - b) : [0, 1, 2, 3, 4, 5, 6];
+}
+
+/** Stores the open days as a stable, sorted list of weekday numbers. */
+export function formatOpenWeekdays(days: number[]): string {
+  return [...new Set(days)].sort((a, b) => a - b).join(",");
+}
+
+export function validateOpenWeekdays(values: unknown[]): Result<number[]> {
+  const days: number[] = [];
+  for (const value of values) {
+    const day = typeof value === "string" ? Number(value) : value;
+    if (typeof day !== "number" || !Number.isInteger(day) || day < 0 || day > 6) {
+      return invalid("Choose open days from Monday to Sunday.");
+    }
+    if (!days.includes(day)) days.push(day);
+  }
+  if (days.length === 0) return invalid("Choose at least one weekday the venue is open.");
+  return { ok: true, value: days.sort((a, b) => a - b) };
+}
+
+/** True when the venue opens on this date's weekday. */
+export function isVenueOpenOn(openWeekdays: string | number[], date: string): boolean {
+  const days = Array.isArray(openWeekdays) ? openWeekdays : parseOpenWeekdays(openWeekdays);
+  return days.includes(dateWeekday(date));
+}
+
+/** True when the venue's saved open days leave this date's weekday closed. */
+export function isVenueClosedOn(db: Database.Database, venueId: number, date: string): boolean {
+  const row = db.prepare("SELECT open_weekdays FROM venues WHERE id = ?").get(venueId) as
+    | { open_weekdays: string }
+    | undefined;
+  return Boolean(row && !isVenueOpenOn(row.open_weekdays, date));
+}
+
 export function validateBookingRequest(
   draft: BookingDraft,
   venue: BookableVenue,
@@ -75,6 +139,9 @@ export function validateBookingRequest(
 ): Result<BookingDraft> {
   if (!isCalendarDate(draft.date) || draft.date < todayDate(now)) {
     return invalid("Choose today or a future date.");
+  }
+  if (venue.openWeekdays && !venue.openWeekdays.includes(dateWeekday(draft.date))) {
+    return invalid(CLOSED_DAY_MESSAGE);
   }
   if (!isKnownSlot(draft.slot)) return invalid("Choose a valid time slot.");
   if (!Number.isFinite(draft.guests) || draft.guests < 1 || draft.guests > venue.capacity) {
@@ -120,6 +187,10 @@ export function createBookingRequest(
   // A stale hold must not block the slot this request is asking for.
   expireStaleHolds(db);
 
+  if (isVenueClosedOn(db, booking.venueId, booking.date)) {
+    return invalid(CLOSED_DAY_MESSAGE);
+  }
+
   if (isDateBlocked(db, booking.venueId, booking.date)) {
     return invalid(BLOCKED_DATE_MESSAGE);
   }
@@ -156,8 +227,13 @@ export function createBookingRequest(
 
 export type SlotBookingDraft = { date: string; slots: string[]; guests: number };
 
+/**
+ * Expands `full-day` into all three slots, so a full-day hold is one group with one
+ * row per slot and the existing partial unique index guards every slot.
+ */
 function normaliseSlots(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
+  if (value.includes(FULL_DAY_SLOT)) return [...FULL_DAY_SLOTS];
   const slots = [...new Set(value.filter((slot): slot is string => typeof slot === "string"))];
   return slots.length > 0 ? slots : null;
 }
@@ -169,6 +245,9 @@ export function validateSlotBooking(
 ): Result<SlotBookingDraft> {
   if (!isCalendarDate(draft.date) || draft.date < todayDate(now)) {
     return invalid("Choose today or a future date.");
+  }
+  if (venue.openWeekdays && !venue.openWeekdays.includes(dateWeekday(draft.date))) {
+    return invalid(CLOSED_DAY_MESSAGE);
   }
 
   const slots = normaliseSlots(draft.slots);
@@ -225,6 +304,10 @@ export async function createBookingGroup(
 
   // Free holds that ran out before deciding whether these slots are still taken.
   expireStaleHolds(db);
+
+  if (isVenueClosedOn(db, input.venueId, input.date)) {
+    return invalid(CLOSED_DAY_MESSAGE);
+  }
 
   if (isDateBlocked(db, input.venueId, input.date)) {
     return invalid(BLOCKED_DATE_MESSAGE);
@@ -465,9 +548,14 @@ export type VenueDetailsDraft = {
   capacity: number;
   price: number;
   amenities: unknown[];
+  /** Weekday numbers (0 = Sunday) the venue is open for booking. */
+  openWeekdays: unknown[];
 };
 
-export type VenueDetails = Omit<VenueDetailsDraft, "amenities"> & { amenities: string[] };
+export type VenueDetails = Omit<VenueDetailsDraft, "amenities" | "openWeekdays"> & {
+  amenities: string[];
+  openWeekdays: number[];
+};
 
 /** The listing fields a new or edited venue must satisfy. */
 export function validateVenueDetails(draft: VenueDetailsDraft): Result<VenueDetails> {
@@ -488,6 +576,9 @@ export function validateVenueDetails(draft: VenueDetailsDraft): Result<VenueDeta
     return invalid("Price per slot must be at least ₹500.");
   }
 
+  const weekdays = validateOpenWeekdays(draft.openWeekdays);
+  if (!weekdays.ok) return invalid(weekdays.message);
+
   const amenities = draft.amenities
     .filter((value): value is string => typeof value === "string")
     .filter((value) => AMENITIES.includes(value as (typeof AMENITIES)[number]));
@@ -499,6 +590,7 @@ export function validateVenueDetails(draft: VenueDetailsDraft): Result<VenueDeta
       capacity: Math.round(draft.capacity),
       price: Math.round(draft.price),
       amenities,
+      openWeekdays: weekdays.value,
     },
   };
 }
@@ -532,7 +624,7 @@ export function updateVenue(
   db.prepare(
     `UPDATE venues SET name = ?, tagline = ?, description = ?, type = ?, city = ?, address = ?,
                        capacity = ?, price_per_slot = ?, amenities = ?, image = COALESCE(?, image),
-                       latitude = ?, longitude = ?
+                       latitude = ?, longitude = ?, open_weekdays = ?
      WHERE id = ? AND owner_id = ?`,
   ).run(
     details.name,
@@ -547,6 +639,7 @@ export function updateVenue(
     draft.image ?? null,
     draft.latitude ?? null,
     draft.longitude ?? null,
+    formatOpenWeekdays(details.openWeekdays),
     venueId,
     ownerId,
   );

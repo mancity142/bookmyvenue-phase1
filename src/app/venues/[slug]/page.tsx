@@ -3,10 +3,10 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { createBookingAction, reviewAction } from "@/app/actions";
 import { getCurrentUser } from "@/lib/auth";
-import { SLOTS } from "@/lib/db";
+import { SLOTS, WEEKDAYS } from "@/lib/db";
 import { formatDate, formatPrice, formatShortDate, initials, slotTime } from "@/lib/format";
 import { getBookedSlots, getReviews, getVenueBlocks, getVenueBySlug } from "@/lib/queries";
-import { canViewVenue } from "@/lib/rules";
+import { FULL_DAY_SLOT, canViewVenue, dateWeekday } from "@/lib/rules";
 import { osmEmbedUrl, osmLink } from "@/lib/geo";
 
 export const dynamic = "force-dynamic";
@@ -52,7 +52,10 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
   const taken = new Set(booked.map((row) => `${row.date}|${row.slot}`));
   const blockedDates = new Set(getVenueBlocks(venue.id, today).map((block) => block.date));
   const reviews = getReviews(venue.id);
-  const days = nextDays(7);
+  const days = nextDays(7).filter((day) => venue.open_weekdays.includes(dateWeekday(day)));
+  const closedDays = WEEKDAYS.filter((day) => !venue.open_weekdays.includes(day.id)).map(
+    (day) => day.label,
+  );
   const error = one(query.error);
   const reviewed = one(query.reviewed);
   const mapPoint =
@@ -172,7 +175,8 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
           <section>
             <h2 style={{ fontSize: "1.5rem" }}>Availability</h2>
             <p className="small muted" style={{ marginTop: "-0.4rem" }}>
-              Next 7 days. A slot is held as soon as a request is sent.
+              Upcoming open days. A slot is held as soon as a request is sent.
+              {closedDays.length > 0 && ` Closed on ${closedDays.join(", ")}.`}
             </p>
             <div className="table-wrap">
               <table>
@@ -327,8 +331,16 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
                         <span className="slot-option__time">{slotTime(slot.id)}</span>
                       </label>
                     ))}
+                    <label className="slot-option">
+                      <input type="checkbox" name="slots" value={FULL_DAY_SLOT} />
+                      <span>Full day</span>
+                      <span className="slot-option__time">All three slots</span>
+                    </label>
                   </div>
-                  <small className="muted">{formatPrice(venue.price)} per slot, billed per slot.</small>
+                  <small className="muted">
+                    {formatPrice(venue.price)} per slot, billed per slot. A full day holds all
+                    three slots for {formatPrice(venue.price * 3)}.
+                  </small>
                 </div>
 
                 <label className="field">

@@ -19,12 +19,17 @@ export type Venue = {
   image: string;
   latitude: number | null;
   longitude: number | null;
+  /** Weekday numbers (0 = Sunday) the venue is open for booking. */
+  open_weekdays: number[];
   status: "pending" | "approved" | "rejected";
   rating: number | null;
   review_count: number;
 };
 
-type VenueRow = Omit<Venue, "amenities"> & { amenities: string };
+type VenueRow = Omit<Venue, "amenities" | "open_weekdays"> & {
+  amenities: string;
+  open_weekdays: string;
+};
 
 function toVenue(row: VenueRow): Venue {
   let amenities: string[] = [];
@@ -34,7 +39,16 @@ function toVenue(row: VenueRow): Venue {
   } catch {
     amenities = [];
   }
-  return { ...row, amenities };
+
+  const weekdays = new Set<number>();
+  for (const part of (row.open_weekdays ?? "").split(",")) {
+    if (!part.trim()) continue;
+    const day = Number(part.trim());
+    if (Number.isInteger(day) && day >= 0 && day <= 6) weekdays.add(day);
+  }
+  const open_weekdays = weekdays.size > 0 ? [...weekdays].sort((a, b) => a - b) : [0, 1, 2, 3, 4, 5, 6];
+
+  return { ...row, amenities, open_weekdays };
 }
 
 const VENUE_SELECT = `

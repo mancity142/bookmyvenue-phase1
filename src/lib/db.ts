@@ -15,6 +15,20 @@ export const SLOTS = [
   { id: "evening", label: "Evening", time: "19:00 – 23:00" },
 ] as const;
 
+/** Weekdays in display order (Monday first). Ids match JavaScript's UTC day number. */
+export const WEEKDAYS = [
+  { id: 1, label: "Monday" },
+  { id: 2, label: "Tuesday" },
+  { id: 3, label: "Wednesday" },
+  { id: 4, label: "Thursday" },
+  { id: 5, label: "Friday" },
+  { id: 6, label: "Saturday" },
+  { id: 0, label: "Sunday" },
+] as const;
+
+/** Every venue is open all week until its owner sets other open days. */
+export const DEFAULT_OPEN_WEEKDAYS = "0,1,2,3,4,5,6";
+
 export const VENUE_TYPES = [
   "Banquet hall",
   "Rooftop",
@@ -73,6 +87,7 @@ export function applySchema(db: Database.Database) {
       price_per_slot INTEGER NOT NULL,
       amenities TEXT NOT NULL DEFAULT '[]',
       image TEXT NOT NULL,
+      open_weekdays TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6',
       latitude REAL,
       longitude REAL,
       status TEXT NOT NULL DEFAULT 'pending'
@@ -225,6 +240,8 @@ export function applySchema(db: Database.Database) {
   // Location data is optional so existing listings keep working without it.
   ensureColumn(db, "venues", "latitude", "REAL");
   ensureColumn(db, "venues", "longitude", "REAL");
+  // Recurring availability: comma-separated weekday numbers, all seven by default.
+  ensureColumn(db, "venues", "open_weekdays", "TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6'");
 
   // Payouts settled by hand record which administrator sent the money.
   ensureColumn(db, "payouts", "paid_by", "INTEGER REFERENCES users(id)");
