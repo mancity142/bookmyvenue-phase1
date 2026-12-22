@@ -2,6 +2,7 @@ import Link from "next/link";
 import VenueCard from "@/components/VenueCard";
 import { AMENITIES, VENUE_TYPES } from "@/lib/db";
 import { getCities, listVenues } from "@/lib/queries";
+import { searchVenues } from "@/lib/search";
 
 export const dynamic = "force-dynamic";
 
@@ -29,8 +30,21 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
     sort: one(params.sort) || "recommended",
   };
 
-  const venues = await listVenues(filters);
+  const search = filters.q ? await searchVenues(filters) : null;
+  const venues = search ? search.venues : await listVenues(filters);
   const cities = await getCities();
+  const understood = search
+    ? [
+        search.intent.city,
+        search.intent.type,
+        search.intent.minCapacity ? `${search.intent.minCapacity}+ guests` : null,
+        search.intent.maxPrice
+          ? `up to ₹${search.intent.maxPrice.toLocaleString("en-IN")} per slot`
+          : null,
+        ...search.intent.amenities,
+        ...search.intent.occasions,
+      ].filter(Boolean)
+    : [];
   const hasFilters = Boolean(
     filters.q || filters.city || filters.type || filters.capacity || filters.maxPrice || filters.amenity,
   );
@@ -48,6 +62,11 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
             {filters.capacity ? ` for ${filters.capacity}+ guests` : ""}
             {filters.q ? ` matching “${filters.q}”` : ""}.
           </p>
+          {understood.length > 0 && (
+            <p className="small muted" style={{ marginTop: "0.25rem" }}>
+              Understood: {understood.join(" · ")}
+            </p>
+          )}
         </div>
         <Link href="/venues" className="button button--ghost button--small">
           {hasFilters ? "Clear filters" : "Back to home"}
@@ -68,7 +87,11 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
           <div className="stack">
             <label className="field">
               <span>Search</span>
-              <input name="q" defaultValue={filters.q} placeholder="Name, type, city" />
+              <input
+                name="q"
+                defaultValue={filters.q}
+                placeholder="Wedding hall in Bangalore for 300 guests under ₹5 lakhs"
+              />
             </label>
 
             <label className="field">

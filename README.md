@@ -18,6 +18,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 **For guests**
 
 - Browse every approved venue with photos, capacity, per-slot price and amenities
+- Describe what you need in plain English ("wedding hall in Bangalore for 300 guests under ₹5 lakhs") and get ranked matches
 - Filter by city, space type, minimum guests, maximum price, amenity and sort order
 - See a 7-day availability grid per venue — morning, afternoon and evening slots
 - Request one or more slots for the same day in a single request, with guest count and a note
@@ -74,6 +75,7 @@ server — the UI never decides permissions, and neither entry point can drift f
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/api/venues` | public | Filters plus `near=lat,lng` for distance sorting |
+| GET | `/api/venues/search?q=` | public | Plain-English venue search with parsed intent and `match_score` |
 | GET | `/api/venues/[slug]/availability?date=` | public | Slot states, `closed` and `blocked` flags and per-slot price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for received ones |
 | POST | `/api/bookings` | session (guest) | Multi-slot request, requires `Idempotency-Key`; `slots: ["full-day"]` holds all three slots |
@@ -183,7 +185,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 237 tests in 55 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 242 tests in 57 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 

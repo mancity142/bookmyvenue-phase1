@@ -232,6 +232,7 @@ single-slot hold that day, and the all-or-nothing transaction rolls the whole gr
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/api/venues` | public | `q, city, type, capacity, price, amenity, sort, limit`; `near=lat,lng` adds `distance_km` and sorts by proximity |
+| GET | `/api/venues/search?q=` | public | Plain-English search: parses city, guests, budget, type, amenities and occasion, then ranks approved venues (`match_score`) |
 | GET | `/api/venues/[slug]/availability?date=` | public | Cached slot states, `closed` and `blocked` flags and price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for an owner's received requests |
 | POST | `/api/bookings` | session (renter) | Requires `Idempotency-Key`; creates a multi-slot request (`full-day` holds all three slots) |
@@ -263,6 +264,24 @@ Responses: `201` created (with `deposit` and `bookingIds`), `200`-style `201` re
 
 The body hash is a stable JSON serialisation (object keys sorted at every depth), so key order and
 whitespace do not change the identity of a request.
+
+### Plain-English venue search
+
+`src/lib/search.ts` lets a guest type what they need instead of setting every filter, for example
+"wedding hall in Bangalore for 300 guests under ₹5 lakhs". `parseVenueQuery` turns the sentence
+into a structured intent: city (with aliases such as Bangalore/Bengaluru), named venue type,
+guest count, budget per slot (lakhs, crores and `k` are understood), amenities and occasion
+(wedding, party, meeting, workshop, shoot, cultural). The hard filters (city, type, capacity,
+budget, amenity) go to Postgres through `listVenues`; the returned candidates are then scored by
+lexical overlap, occasion/concept match (for example wedding → Banquet hall, Outdoor lawn), the
+requested amenities, rating/review signals and capacity fit. `GET /api/venues/search?q=` returns
+the parsed intent and each venue's `match_score`; explicit query parameters override what was
+parsed. The `/venues` page uses the same function when the search box is filled, and an explicit
+sort order still wins over relevance.
+
+The parser is deterministic TypeScript with no external AI calls, no embedding key and no new
+dependency, so it runs the same against Neon and the embedded PGlite test database. The app keeps
+its Next.js + Postgres stack: there is no second Python service, MySQL database or mobile client.
 
 ---
 
@@ -396,7 +415,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 237 tests over 55 suites with the Node test runner against an in-memory Postgres
+`npm test` runs 242 tests over 57 suites with the Node test runner against an in-memory Postgres
 fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
@@ -407,7 +426,8 @@ only, per-user read state, once-only delivery, retries and the attempt limit, bo
 Resend and WhatsApp transports with a stubbed HTTP call, WhatsApp number validation), and venue
 administration (listing edits, ownership checks, calendar blocks rejecting requests and freeing
 the date again), recurring open weekdays (parsing, validation, rejecting requests on closed days)
-and full-day holds (expansion to three slots, clash with a single-slot hold, rollback), payout
+and full-day holds (expansion to three slots, clash with a single-slot hold, rollback), plain-English
+venue search (intent parsing, aliases, budget units, hard filters, relevance ranking, pending listings hidden), payout
 accounts (validation, upsert, ownership) and payout transfers (stubbed RazorpayX HTTP: payload,
 transfer id stored once, failure keeps the row pending with its error, missing account, missing
 credentials, demo and other providers) and payout webhooks (payload parsing, failure and

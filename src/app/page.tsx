@@ -45,7 +45,10 @@ export default async function HomePage() {
         <form className="search-card" action="/venues" method="get" role="search">
           <label className="field">
             <span>What are you planning?</span>
-            <input name="q" placeholder="Rooftop birthday, workshop, engagement…" />
+            <input
+              name="q"
+              placeholder="Wedding hall in Bangalore for 300 guests under ₹5 lakhs"
+            />
           </label>
           <label className="field">
             <span>City</span>
