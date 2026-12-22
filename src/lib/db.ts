@@ -5,6 +5,8 @@ import path from "node:path";
 import pg from "pg";
 import { hashPassword } from "./password";
 import { depositFor, payoutFor } from "./payments";
+import { holdWindowHours } from "./expiry";
+import { backfillRequestNotifications } from "./notifications";
 
 // Counts, sums and averages come back as JavaScript numbers, as they did with SQLite.
 pg.types.setTypeParser(20, (value) => Number(value));
@@ -192,6 +194,7 @@ class PgDriver implements Driver {
       ssl: usesSsl(url) ? { rejectUnauthorized: false } : undefined,
       max: Number(process.env.DATABASE_POOL_SIZE) || 5,
     });
+    // An idle client can drop (for example a Neon scale-to-zero); the pool opens a new one on the next query.
     this.pool.on("error", () => {});
   }
 
@@ -204,7 +207,8 @@ class PgDriver implements Driver {
   }
 
   async exec(sql: string): Promise<void> {
-    await this.pool.query(sql);
+    const client = this.clients.getStore();
+    await (client ?? this.pool).query(sql);
   }
 
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
@@ -832,11 +836,15 @@ async function backfillCoordinates(db: Db) {
   }
 }
 
-/** Legacy pending rows inherit the default hold window from their creation time. */
+/** Legacy pending rows inherit the hold window from their creation time. */
 async function backfillHoldExpiry(db: Db) {
-  await db.exec(
-    "UPDATE bookings SET expires_at = to_char(created_at::timestamp + interval '48 hours', 'YYYY-MM-DD HH24:MI:SS') WHERE status = 'pending' AND expires_at IS NULL",
-  );
+  await db
+    .prepare(
+      `UPDATE bookings
+       SET expires_at = to_char(created_at::timestamp + (?::int * interval '1 hour'), 'YYYY-MM-DD HH24:MI:SS')
+       WHERE status = 'pending' AND expires_at IS NULL`,
+    )
+    .run(holdWindowHours());
 }
 
 /**
@@ -909,13 +917,18 @@ export async function openDb(options: OpenDbOptions = {}): Promise<Db> {
   }
 
   const db = makeDb(driver);
-  await applySchema(db);
-  if (options.seedDemo ?? demoSeedEnabled()) await seed(db);
-  await backfillHoldExpiry(db);
-  await backfillCoordinates(db);
-  // Owners get an inbox row for every request already waiting on them.
-  const { backfillRequestNotifications } = await import("./notifications");
-  await backfillRequestNotifications(db);
+  try {
+    await applySchema(db);
+    if (options.seedDemo ?? demoSeedEnabled()) await seed(db);
+    await backfillHoldExpiry(db);
+    await backfillCoordinates(db);
+    // Owners get an inbox row for every request already waiting on them.
+    await backfillRequestNotifications(db);
+  } catch (error) {
+    // Release the connection, or the shared test instance's lease, before failing.
+    await db.close().catch(() => {});
+    throw error;
+  }
   return db;
 }
 
@@ -926,6 +939,12 @@ declare global {
 
 /** One database connection (or pool) per process. */
 export function getDb(): Promise<Db> {
-  if (!globalThis.__bmvDb) globalThis.__bmvDb = openDb();
+  if (!globalThis.__bmvDb) {
+    globalThis.__bmvDb = openDb().catch((error) => {
+      // Do not keep a failed start cached; the next call can try again.
+      globalThis.__bmvDb = undefined;
+      throw error;
+    });
+  }
   return globalThis.__bmvDb;
 }

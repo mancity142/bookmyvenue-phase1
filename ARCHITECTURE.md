@@ -283,10 +283,10 @@ replicas. The database constraint keeps correctness in that case.
 ## 6. Data model
 
 ```
-users              id, name, email UNIQUE COLLATE NOCASE, password_hash, role, whatsapp_phone,
+users              id, name, email (unique on lower(email)), password_hash, role, whatsapp_phone,
                    created_at
 venues             id, owner_id → users, slug UNIQUE, name, tagline, description, type, city,
-                   address, capacity, price_per_slot, amenities JSON, image, open_weekdays
+                   address, capacity, price_per_slot, amenities (JSON text), image, open_weekdays
                    (comma-separated weekday numbers, all seven by default),
                    latitude, longitude, status: pending|approved|rejected
 bookings           id, venue_id → venues, renter_id → users, date, slot, guests, total,
