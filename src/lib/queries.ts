@@ -67,6 +67,8 @@ export type VenueFilters = {
   maxPrice?: number;
   amenity?: string;
   sort?: string;
+  /** Candidate limit; defaults to 60 and is capped at 200. */
+  limit?: number;
 };
 
 export async function listVenues(filters: VenueFilters, database?: Db): Promise<Venue[]> {
@@ -108,9 +110,10 @@ export async function listVenues(filters: VenueFilters, database?: Db): Promise<
           ? "v.capacity DESC"
           : "review_count DESC, v.capacity DESC";
 
+  const limit = Math.min(Math.max(Math.floor(filters.limit ?? 60), 1), 200);
   const rows = await (database ?? (await getDb()))
-    .prepare(`${VENUE_SELECT} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 60`)
-    .all<VenueRow>(...params);
+    .prepare(`${VENUE_SELECT} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT ?`)
+    .all<VenueRow>(...params, limit);
 
   return rows.map(toVenue);
 }
