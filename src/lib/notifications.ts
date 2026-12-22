@@ -204,7 +204,7 @@ export async function markAllNotificationsRead(
 export async function pendingNotifications(db: Db, limit = DELIVERY_BATCH): Promise<Notification[]> {
   return db
     .prepare(
-             `SELECT n.*, u.email AS recipient_email, u.whatsapp_phone AS recipient_phone
+      `SELECT n.*, u.email AS recipient_email, u.whatsapp_phone AS recipient_phone
        FROM notifications n
        JOIN users u ON u.id = n.user_id
        WHERE n.status = 'pending'

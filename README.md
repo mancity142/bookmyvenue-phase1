@@ -279,7 +279,7 @@ Postgres tables, created and indexed on start by `applySchema`:
 ```
 users (id, name, email, password_hash, role: renter|owner|admin)
 venues (id, owner_id → users, slug, name, tagline, description, type, city, address,
-        capacity, price_per_slot, amenities JSON, image, open_weekdays (comma-separated
+        capacity, price_per_slot, amenities (JSON text), image, open_weekdays (comma-separated
         weekday numbers, all seven by default), latitude, longitude,
         status: pending|approved|rejected)
 bookings (id, venue_id, renter_id, date, slot, guests, total, group_id, note,
