@@ -36,7 +36,11 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
   const understood = search
     ? [
         search.intent.city,
-        search.intent.type,
+        search.intent.type
+          ? filters.type
+            ? search.intent.type
+            : `${search.intent.type} (preferred)`
+          : null,
         search.intent.minCapacity ? `${search.intent.minCapacity}+ guests` : null,
         search.intent.maxPrice
           ? `up to ₹${search.intent.maxPrice.toLocaleString("en-IN")} per slot`

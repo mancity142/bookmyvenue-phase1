@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseVenueQuery, searchVenues } from "../src/lib/search";
+import { parseVenueQuery, scoreVenue, searchVenues } from "../src/lib/search";
+import type { Venue } from "../src/lib/queries";
 import { createFixture } from "./support/fixture";
 
 describe("venue query understanding", () => {
@@ -27,6 +28,72 @@ describe("venue query understanding", () => {
     assert.equal(plain.maxPrice, null);
     assert.ok(plain.occasions.includes("workshop"));
     assert.deepEqual(plain.keywords, []);
+  });
+
+  it("does not read a guest count as a price", () => {
+    const under = parseVenueQuery("rooftop under 300 guests");
+    assert.equal(under.minCapacity, 300);
+    assert.equal(under.maxPrice, null);
+
+    const upto = parseVenueQuery("hall up to 150 people");
+    assert.equal(upto.minCapacity, 150);
+    assert.equal(upto.maxPrice, null);
+
+    const unitGuests = parseVenueQuery("studio for 20k guests");
+    assert.equal(unitGuests.maxPrice, null);
+
+    const both = parseVenueQuery("banquet hall for 200 guests under 5 lakhs");
+    assert.equal(both.minCapacity, 200);
+    assert.equal(both.maxPrice, 500000);
+
+    const plainBudget = parseVenueQuery("banquet hall, budget 20000");
+    assert.equal(plainBudget.maxPrice, 20000);
+  });
+});
+
+function venue(overrides: Partial<Venue> = {}): Venue {
+  return {
+    id: 1,
+    owner_id: 1,
+    owner_name: "Maya Kapoor",
+    slug: "sample-venue",
+    name: "Sample Venue",
+    tagline: "A tidy test listing",
+    description: "A description long enough to satisfy the listing rules for tests.",
+    type: "Banquet hall",
+    city: "Bengaluru",
+    address: "12th Main, Indiranagar, Bengaluru 560038",
+    capacity: 100,
+    price: 42000,
+    amenities: ["Free parking", "Air conditioning"],
+    image: "/venues/banquet-hall.jpg",
+    latitude: null,
+    longitude: null,
+    open_weekdays: [0, 1, 2, 3, 4, 5, 6],
+    status: "approved",
+    rating: null,
+    review_count: 0,
+    ...overrides,
+  };
+}
+
+describe("venue relevance scoring", () => {
+  it("uses rating and reviews only when the venue has reviews", () => {
+    const intent = parseVenueQuery("wedding");
+    const noReviews = venue();
+    const ratingWithoutReviews = venue({ rating: 5, review_count: 0 });
+    const withReviews = venue({ rating: 5, review_count: 4 });
+
+    assert.equal(
+      scoreVenue(ratingWithoutReviews, intent),
+      scoreVenue(noReviews, intent),
+    );
+    assert.ok(scoreVenue(withReviews, intent) > scoreVenue(noReviews, intent));
+  });
+
+  it("boosts a venue type named in the sentence", () => {
+    const intent = parseVenueQuery("rooftop");
+    assert.equal(scoreVenue(venue({ type: "Rooftop" }), intent) > scoreVenue(venue(), intent), true);
   });
 });
 
@@ -65,6 +132,32 @@ describe("smart venue search", () => {
 
       const all = await searchVenues({ q: "banquet hall for 80 guests" }, fixture.db);
       assert.ok(!all.venues.some((venue) => venue.slug === "test-pending-hall"));
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("treats a type named in the sentence as a boost, not a filter", async () => {
+    const fixture = await createFixture();
+    try {
+      await fixture.db
+        .prepare("UPDATE venues SET type = 'Rooftop' WHERE slug = 'test-rooftop'")
+        .run();
+
+      // The sentence says rooftop, but other matching venues stay in the results.
+      const boosted = await searchVenues({ q: "rooftop for 40 people" }, fixture.db);
+      assert.deepEqual(
+        boosted.venues.map((venue) => venue.slug),
+        ["test-rooftop", "test-banquet"],
+      );
+      assert.ok(boosted.venues[0].match_score > boosted.venues[1].match_score);
+
+      // An explicit type filter from the form is still a hard filter.
+      const picked = await searchVenues(
+        { q: "rooftop for 40 people", type: "Banquet hall" },
+        fixture.db,
+      );
+      assert.deepEqual(picked.venues.map((venue) => venue.slug), ["test-banquet"]);
     } finally {
       await fixture.close();
     }

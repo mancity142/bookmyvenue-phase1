@@ -185,7 +185,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 242 tests in 57 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 246 tests in 58 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 

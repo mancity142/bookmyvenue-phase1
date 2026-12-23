@@ -12,8 +12,10 @@ import { listVenues, type Venue } from "./queries";
  *
  * - lexical overlap with the query words,
  * - occasion/concept match (for example wedding -> Banquet hall, Outdoor lawn),
+ * - a venue type named in the sentence (a boost, unless the type filter is set),
  * - requested amenities,
- * - business signals (rating, review count) and capacity fit.
+ * - business signals (rating, review count, only when the venue has reviews)
+ *   and capacity fit.
  *
  * There are no external AI calls and no new dependencies: the same code runs
  * against Neon and the embedded PGlite test database.
@@ -64,7 +66,7 @@ const CITY_ALIASES: Record<string, string> = {
   kolkata: "Kolkata",
 };
 
-/** Only phrases that clearly name one of our venue types set the type filter. */
+/** Phrases that clearly name a venue type become a preferred type (a ranking boost). */
 const TYPE_ALIASES: Record<string, string> = {
   "community centre": "Community hall",
   "community center": "Community hall",
@@ -172,17 +174,40 @@ function containsPhrase(haystack: string, phrase: string): boolean {
   return new RegExp(`(?:^|[^a-z0-9])${pattern}(?=$|[^a-z0-9])`).test(haystack);
 }
 
-function parseBudget(lower: string): number | null {
-  const context = lower.match(
-    /(?:under|below|less\s+than|max(?:imum)?|up\s*to|upto|within|budget(?:\s+of)?|around|about|₹|rs\.?)\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|k)?\b/,
-  );
-  const unitMatch =
-    context ?? lower.match(/(\d+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr)\b/);
-  if (!unitMatch) return null;
+const GUEST_NOUNS = "(?:guests?|people|persons?|pax|seats?|attendees?|delegates?|capacity)";
+const PRICE_AMOUNT = "(\\d+(?:\\.\\d+)?)";
+const PRICE_UNIT = "(lakhs?|lacs?|crores?|cr|k)";
+const PRICE_WORD =
+  "(?:under|below|less\\s+than|at\\s+most|no\\s+more\\s+than|max(?:imum)?(?:\\s+of)?|up\\s*to|upto|within|budget(?:\\s+of)?|around|about)";
 
-  const amount = Number(unitMatch[1]);
+function parseBudget(lower: string): number | null {
+  // A number that counts guests is a capacity, not a price. Every pattern
+  // rejects an amount that is followed by a guest noun ("under 300 guests",
+  // "up to 20k people"). A price word alone does not make a price: the match
+  // also needs a currency sign or a price unit (k, lakh, crore).
+  const notGuests = `(?!\\s*${GUEST_NOUNS})`;
+  const patterns = [
+    // ₹ / Rs always marks a price, with or without a unit.
+    new RegExp(`(?:₹|rs\\.?)\\s*${PRICE_AMOUNT}\\s*${PRICE_UNIT}?\\b${notGuests}`),
+    // A price word marks a price when a unit follows or the amount is written
+    // as currency. "under 20k" and "budget ₹20000" match; "under 300 guests" does not.
+    new RegExp(`${PRICE_WORD}\\s*(?:₹|rs\\.?)?\\s*${PRICE_AMOUNT}\\s*${PRICE_UNIT}\\b${notGuests}`),
+    // A price word with a plain number ("budget 20000") counts unless a guest noun follows.
+    new RegExp(`${PRICE_WORD}\\s*(?:₹|rs\\.?)?\\s*${PRICE_AMOUNT}\\b${notGuests}`),
+    // A bare amount with a unit is still a price ("20k", "5 lakhs", "1.5 crore").
+    new RegExp(`${PRICE_AMOUNT}\\s*${PRICE_UNIT}\\b${notGuests}`),
+  ];
+
+  let match: RegExpMatchArray | null = null;
+  for (const pattern of patterns) {
+    match = lower.match(pattern);
+    if (match) break;
+  }
+  if (!match) return null;
+
+  const amount = Number(match[1]);
   if (!Number.isFinite(amount) || amount <= 0) return null;
-  const unit = (unitMatch[2] ?? "").toLowerCase();
+  const unit = (match[2] ?? "").toLowerCase();
   const multiplier = unit.startsWith("crore") || unit === "cr"
     ? 10000000
     : unit.startsWith("lakh") || unit.startsWith("lac")
@@ -273,7 +298,7 @@ export function parseVenueQuery(query: string): VenueSearchIntent {
   };
 }
 
-function scoreVenue(venue: Venue, intent: VenueSearchIntent): number {
+export function scoreVenue(venue: Venue, intent: VenueSearchIntent): number {
   const haystack = normaliseText(
     [
       venue.name,
@@ -311,8 +336,15 @@ function scoreVenue(venue: Venue, intent: VenueSearchIntent): number {
         intent.amenities.length
       : 0;
 
-  const ratingScore = venue.rating !== null ? venue.rating / 5 : 0;
-  const popularity = Math.min(1, Math.log1p(venue.review_count) / Math.log1p(10));
+  // A named venue type in the sentence is a preference, not a hard filter.
+  const typeMatch = intent.type && venue.type === intent.type ? 1 : 0;
+
+  // Rating and review count only count when the venue actually has reviews.
+  const hasReviews = venue.review_count > 0;
+  const ratingScore = hasReviews && venue.rating !== null ? venue.rating / 5 : 0;
+  const popularity = hasReviews
+    ? Math.min(1, Math.log1p(venue.review_count) / Math.log1p(10))
+    : 0;
 
   let capacityFit = 0;
   if (intent.minCapacity) {
@@ -321,12 +353,13 @@ function scoreVenue(venue: Venue, intent: VenueSearchIntent): number {
   }
 
   const total =
-    lexical * 0.4 +
-    concept * 0.3 +
-    amenityScore * 0.1 +
-    ratingScore * 0.1 +
-    popularity * 0.06 +
-    capacityFit * 0.04;
+    lexical * 0.35 +
+    concept * 0.25 +
+    typeMatch * 0.2 +
+    amenityScore * 0.08 +
+    ratingScore * 0.06 +
+    popularity * 0.04 +
+    capacityFit * 0.02;
 
   return Math.round(total * 1000) / 1000;
 }
@@ -339,7 +372,9 @@ export async function searchVenues(
   const intent = parseVenueQuery(q);
 
   const city = input.city || intent.city;
-  const type = input.type || intent.type;
+  // Only the explicit type filter is a hard filter. A type named in the sentence
+  // is a ranking boost inside scoreVenue.
+  const type = input.type || undefined;
   const minCapacity = input.capacity || intent.minCapacity;
   const maxPrice = input.maxPrice || intent.maxPrice;
 
@@ -365,10 +400,11 @@ export async function searchVenues(
 
   // An explicit sort order from the filter form wins; otherwise use relevance.
   if (!input.sort || input.sort === "recommended") {
+    const ratingOf = (venue: Venue) => (venue.review_count > 0 ? venue.rating ?? 0 : 0);
     venues.sort(
       (a, b) =>
         b.match_score - a.match_score ||
-        (b.rating ?? 0) - (a.rating ?? 0) ||
+        ratingOf(b) - ratingOf(a) ||
         b.review_count - a.review_count ||
         a.id - b.id,
     );
