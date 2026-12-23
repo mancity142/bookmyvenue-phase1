@@ -32,6 +32,15 @@ function slotsLabel(group: BookingGroup): string {
   return group.slots.map(slotLabel).join(" + ");
 }
 
+/** Short excerpt of the newest guest review, shown on the owner's venue card. */
+function reviewExcerpt(text: string, max = 120): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, max);
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${(lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
 function payoutForGroup(group: BookingGroup, payouts: Map<number, Payout>) {
   const rows = group.bookings
     .map((booking) => payouts.get(booking.id))
@@ -384,6 +393,20 @@ export default async function OwnerPage({ searchParams }: Props) {
                   <div className="small muted" style={{ margin: "0.2rem 0 0.7rem" }}>
                     {venue.city} · up to {venue.capacity} guests
                   </div>
+                  {venue.review_count > 0 && (
+                    <div className="small muted" style={{ margin: "-0.4rem 0 0.7rem" }}>
+                      <span className="rating">
+                        <span>★</span>
+                        {venue.rating !== null ? venue.rating.toFixed(1) : "—"} ({venue.review_count}{" "}
+                        {venue.review_count === 1 ? "review" : "reviews"})
+                      </span>
+                      {venue.latest_review && (
+                        <div style={{ marginTop: "0.3rem" }}>
+                          “{reviewExcerpt(venue.latest_review)}” — {venue.latest_review_author ?? "Guest"}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="row" style={{ justifyContent: "space-between" }}>
                     <span className="price">
                       {formatPrice(venue.price)} <small>/ slot</small>

@@ -590,14 +590,48 @@ export type VenueDetailsDraft = {
   capacity: number;
   price: number;
   amenities: unknown[];
+  /** Features inside the venue the owner lists, e.g. chairs, Wi-Fi, power backup. */
+  highlights: unknown[];
   /** Weekday numbers (0 = Sunday) the venue is open for booking. */
   openWeekdays: unknown[];
 };
 
-export type VenueDetails = Omit<VenueDetailsDraft, "amenities" | "openWeekdays"> & {
+export type VenueDetails = Omit<VenueDetailsDraft, "amenities" | "highlights" | "openWeekdays"> & {
   amenities: string[];
+  highlights: string[];
   openWeekdays: number[];
 };
+
+export const HIGHLIGHT_MAX_ITEMS = 12;
+export const HIGHLIGHT_MIN_LENGTH = 2;
+export const HIGHLIGHT_MAX_LENGTH = 80;
+
+/**
+ * Cleans the owner's list of features inside the venue: trims each line, collapses
+ * repeated spaces, drops blanks and duplicates (ignoring case) and caps the count.
+ */
+export function validateHighlights(values: unknown[]): Result<string[]> {
+  const items: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const clean = value.replace(/\s+/g, " ").trim();
+    if (!clean) continue;
+    if (clean.length < HIGHLIGHT_MIN_LENGTH || clean.length > HIGHLIGHT_MAX_LENGTH) {
+      return invalid(
+        `Each feature inside the venue must be ${HIGHLIGHT_MIN_LENGTH} to ${HIGHLIGHT_MAX_LENGTH} characters.`,
+      );
+    }
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(clean);
+  }
+  if (items.length > HIGHLIGHT_MAX_ITEMS) {
+    return invalid(`List at most ${HIGHLIGHT_MAX_ITEMS} features inside the venue.`);
+  }
+  return { ok: true, value: items };
+}
 
 /** The listing fields a new or edited venue must satisfy. */
 export function validateVenueDetails(draft: VenueDetailsDraft): Result<VenueDetails> {
@@ -625,6 +659,9 @@ export function validateVenueDetails(draft: VenueDetailsDraft): Result<VenueDeta
     .filter((value): value is string => typeof value === "string")
     .filter((value) => AMENITIES.includes(value as (typeof AMENITIES)[number]));
 
+  const highlights = validateHighlights(draft.highlights);
+  if (!highlights.ok) return invalid(highlights.message);
+
   return {
     ok: true,
     value: {
@@ -632,6 +669,7 @@ export function validateVenueDetails(draft: VenueDetailsDraft): Result<VenueDeta
       capacity: Math.round(draft.capacity),
       price: Math.round(draft.price),
       amenities,
+      highlights: highlights.value,
       openWeekdays: weekdays.value,
     },
   };
@@ -665,8 +703,8 @@ export async function updateVenue(
 
   await db.prepare(
     `UPDATE venues SET name = ?, tagline = ?, description = ?, type = ?, city = ?, address = ?,
-                       capacity = ?, price_per_slot = ?, amenities = ?, image = COALESCE(?, image),
-                       latitude = ?, longitude = ?, open_weekdays = ?
+                       capacity = ?, price_per_slot = ?, amenities = ?, highlights = ?,
+                       image = COALESCE(?, image), latitude = ?, longitude = ?, open_weekdays = ?
      WHERE id = ? AND owner_id = ?`,
   ).run(
     details.name,
@@ -678,6 +716,7 @@ export async function updateVenue(
     details.capacity,
     details.price,
     JSON.stringify(details.amenities),
+    JSON.stringify(details.highlights),
     draft.image ?? null,
     draft.latitude ?? null,
     draft.longitude ?? null,

@@ -366,6 +366,7 @@ export async function createVenueAction(form: FormData) {
     capacity: Number(text(form, "capacity")),
     price: Number(text(form, "price")),
     amenities: form.getAll("amenities"),
+    highlights: text(form, "highlights").split(/\r?\n/),
     // New listings open every day; the edit page changes the open days.
     openWeekdays: WEEKDAYS.map((day) => day.id),
   });
@@ -391,8 +392,9 @@ export async function createVenueAction(form: FormData) {
   await db
     .prepare(
       `INSERT INTO venues (owner_id, slug, name, tagline, description, type, city, address,
-                        capacity, price_per_slot, amenities, image, latitude, longitude, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+                        capacity, price_per_slot, amenities, highlights, image, latitude,
+                        longitude, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
     )
     .run(
     user.id,
@@ -406,6 +408,7 @@ export async function createVenueAction(form: FormData) {
     details.capacity,
     details.price,
     JSON.stringify(details.amenities),
+    JSON.stringify(details.highlights),
     image,
     point?.latitude ?? null,
     point?.longitude ?? null,
@@ -449,6 +452,7 @@ export async function updateVenueAction(form: FormData) {
     capacity: Number(text(form, "capacity")),
     price: Number(text(form, "price")),
     amenities: form.getAll("amenities"),
+    highlights: text(form, "highlights").split(/\r?\n/),
     openWeekdays: form.getAll("openWeekdays"),
     image: uploaded,
     latitude: point?.latitude ?? null,

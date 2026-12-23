@@ -108,6 +108,22 @@ export default async function NewVenuePage({ searchParams }: Props) {
           </div>
 
           <label className="field">
+            <span>Features inside the venue</span>
+            <textarea
+              name="highlights"
+              rows={4}
+              maxLength={1000}
+              placeholder={
+                "Banquet chairs and tables for 100\nFast Wi-Fi\nPower backup\nWashrooms and changing room"
+              }
+            />
+            <small className="muted">
+              One feature per line, up to 12. These appear on your venue page so guests can
+              picture the space. Try seating, Wi-Fi, power backup, washrooms, parking or décor.
+            </small>
+          </label>
+
+          <label className="field">
             <span>Cover photo (JPG / PNG / WebP, up to 4 MB)</span>
             <input name="photo" type="file" accept="image/jpeg,image/png,image/webp" />
             <small className="muted">No photo? We will use a gallery image that matches your space type.</small>

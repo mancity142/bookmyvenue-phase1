@@ -198,6 +198,14 @@ share the same validation. The owning owner is checked in the server action (`up
 and again in the rule. An edit keeps the slug and the moderation status, replaces the cover photo
 only when a new file is uploaded, and re-geocodes only when the address or city changed.
 
+Owners list the features inside the venue (`venues.highlights`, a JSON text list edited as one
+line per feature on the create and edit pages, e.g. "Chairs and tables for 100", "Fast Wi-Fi",
+"Power backup"). `validateHighlights` trims each line, collapses spaces, drops blanks and
+case-insensitive duplicates, requires 2 to 80 characters per item and caps the list at 12 items.
+Venue reads return `highlights` as a string array (empty when none are saved), and the venue page
+shows them in an **Inside the venue** card grid; the owning owner sees a link to the edit form
+when the list is empty.
+
 A calendar block is one whole date in `venue_blocks`, keyed `UNIQUE(venue_id, date)` and kept
 apart from `bookings`, so the live-slot partial unique index is untouched. `blockVenueDate` and
 `unblockVenueDate` reject anyone who does not own the venue, refuse invalid or past dates (on
@@ -284,8 +292,8 @@ single-slot hold that day, and the all-or-nothing transaction rolls the whole gr
 
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
-| GET | `/api/venues` | public | `q, city, type, capacity, price, amenity, sort, limit`; `near=lat,lng` adds `distance_km` and sorts by proximity |
-| GET | `/api/venues/search?q=` | public | Plain-English search: parses city, guests, budget, type, amenities and occasion, then ranks approved venues (`match_score`) |
+| GET | `/api/venues` | public | `q, city, type, capacity` (min guests), `maxCapacity` (max guests), `price, amenity, sort, limit`; `near=lat,lng` adds `distance_km` and sorts by proximity; each venue carries its newest review excerpt |
+| GET | `/api/venues/search?q=` | public | Plain-English search: parses city, guests, budget, type, amenities and occasion, applies `capacity` and `maxCapacity` as hard filters, then ranks approved venues (`match_score`) |
 | GET | `/api/venues/[slug]/availability?date=` | public | Cached slot states, `closed` and `blocked` flags and price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for an owner's received requests |
 | POST | `/api/bookings` | session (renter) | Requires `Idempotency-Key`; creates a multi-slot request (`full-day` holds all three slots) |
@@ -325,8 +333,13 @@ whitespace do not change the identity of a request.
 into a structured intent: city (with aliases such as Bangalore/Bengaluru), named venue type,
 guest count, budget per slot (lakhs, crores and `k` are understood), amenities and occasion
 (wedding, party, meeting, workshop, shoot, cultural). A guest count is never read as a price:
-"under 300 guests" sets capacity 300 and no budget. The hard filters (city, capacity, budget,
-amenity) go to Postgres through `listVenues`. A venue type named in the sentence is a ranking
+"under 300 guests" sets capacity 300 and no budget. The hard filters (city, capacity minimum and maximum,
+budget, amenity) go to Postgres through `listVenues`. `maxCapacity` is an explicit filter on the
+`/venues` form, both venue APIs and `searchVenues`; a venue with capacity above it is excluded.
+Each venue read also carries `latest_review` and `latest_review_author` (the newest review
+ordered by id, both null when there are none) for the excerpt on venue cards and the owner
+studio cards, while the venue page shows a rating summary above the full reviews; the home page
+and search results, and in the owner studio. A venue type named in the sentence is a ranking
 boost, not a hard filter; only the type filter from the form filters by type. The returned
 candidates are then scored by lexical overlap, occasion/concept match (for example wedding →
 Banquet hall, Outdoor lawn), the named type, the requested amenities, rating/review signals
@@ -363,7 +376,8 @@ users              id, name, email (unique on lower(email)), password_hash, role
                    bumped to revoke old cookies), email_verified_at (set on confirmation or
                    Google sign-in; null blocks password sign-in), created_at
 venues             id, owner_id → users, slug UNIQUE, name, tagline, description, type, city,
-                   address, capacity, price_per_slot, amenities (JSON text), image, open_weekdays
+                   address, capacity, price_per_slot, amenities (JSON text), highlights (JSON
+                   text list of owner-listed features inside the venue), image, open_weekdays
                    (comma-separated weekday numbers, all seven by default),
                    latitude, longitude, status: pending|approved|rejected
 bookings           id, venue_id → venues, renter_id → users, date, slot, guests, total,
@@ -483,7 +497,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 278 tests over 70 suites with the Node test runner against an in-memory Postgres
+`npm test` runs 281 tests over 70 suites with the Node test runner against an in-memory Postgres
 fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters

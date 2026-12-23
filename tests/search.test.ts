@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseVenueQuery, scoreVenue, searchVenues } from "../src/lib/search";
-import type { Venue } from "../src/lib/queries";
+import { listVenues, type Venue } from "../src/lib/queries";
 import { createFixture } from "./support/fixture";
 
 describe("venue query understanding", () => {
@@ -66,6 +66,7 @@ function venue(overrides: Partial<Venue> = {}): Venue {
     capacity: 100,
     price: 42000,
     amenities: ["Free parking", "Air conditioning"],
+    highlights: [],
     image: "/venues/banquet-hall.jpg",
     latitude: null,
     longitude: null,
@@ -73,6 +74,8 @@ function venue(overrides: Partial<Venue> = {}): Venue {
     status: "approved",
     rating: null,
     review_count: 0,
+    latest_review: null,
+    latest_review_author: null,
     ...overrides,
   };
 }
@@ -132,6 +135,58 @@ describe("smart venue search", () => {
 
       const all = await searchVenues({ q: "banquet hall for 80 guests" }, fixture.db);
       assert.ok(!all.venues.some((venue) => venue.slug === "test-pending-hall"));
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("filters listings by a maximum guest count", async () => {
+    const fixture = await createFixture();
+    try {
+      // Test Rooftop seats 40, Test Banquet seats 100, Test Pending Hall (80) is hidden.
+      const small = await listVenues({ maxCapacity: 50 }, fixture.db);
+      assert.deepEqual(small.map((venue) => venue.slug), ["test-rooftop"]);
+
+      const middle = await listVenues({ capacity: 60, maxCapacity: 150 }, fixture.db);
+      assert.deepEqual(middle.map((venue) => venue.slug), ["test-banquet"]);
+
+      // Min and max can cross over: nothing seats 50 to 50 guests.
+      const none = await listVenues({ capacity: 50, maxCapacity: 50 }, fixture.db);
+      assert.deepEqual(none.map((venue) => venue.slug), []);
+
+      // The explicit cap is a hard filter in plain-English search too.
+      const smart = await searchVenues({ q: "party space", maxCapacity: 50 }, fixture.db);
+      assert.deepEqual(smart.venues.map((venue) => venue.slug), ["test-rooftop"]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("returns the newest review excerpt and author with each venue", async () => {
+    const fixture = await createFixture();
+    try {
+      const insert = fixture.db.prepare(
+        "INSERT INTO reviews (venue_id, user_id, rating, comment) VALUES (?, ?, ?, ?)",
+      );
+      await insert.run(fixture.banquet, fixture.riya, 5, "Lovely hall and very helpful staff.");
+      await insert.run(fixture.banquet, fixture.arjun, 4, "Great sound system and easy parking.");
+
+      const venues = await listVenues({ city: "Bengaluru" }, fixture.db);
+      const banquet = venues.find((venue) => venue.slug === "test-banquet");
+      const rooftop = venues.find((venue) => venue.slug === "test-rooftop");
+      assert.ok(banquet);
+      assert.ok(rooftop);
+      assert.equal(banquet.latest_review, "Great sound system and easy parking.");
+      assert.equal(banquet.latest_review_author, "Arjun Mehta");
+      assert.equal(banquet.review_count, 2);
+      assert.equal(banquet.rating, 4.5);
+      assert.equal(rooftop.latest_review, null);
+      assert.equal(rooftop.latest_review_author, null);
+
+      const searched = await searchVenues({ q: "banquet hall" }, fixture.db);
+      const found = searched.venues.find((venue) => venue.slug === "test-banquet");
+      assert.equal(found?.latest_review, "Great sound system and easy parking.");
+      assert.equal(found?.latest_review_author, "Arjun Mehta");
     } finally {
       await fixture.close();
     }

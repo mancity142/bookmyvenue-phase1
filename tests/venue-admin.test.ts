@@ -28,6 +28,7 @@ function details(overrides: Partial<VenueDetailsDraft> = {}): VenueDetailsDraft 
     capacity: 150,
     price: 45000,
     amenities: ["Free parking"],
+    highlights: [],
     openWeekdays: [0, 1, 2, 3, 4, 5, 6],
     ...overrides,
   };
@@ -257,6 +258,50 @@ describe("editing a venue", () => {
       const unchanged = await getVenueBySlug("test-banquet", fixture.db);
       assert.equal(unchanged?.name, "Test Banquet");
       assert.equal(unchanged?.city, "Bengaluru");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("saves the features inside the venue and cleans up the list", async () => {
+    const fixture = await createFixture();
+    try {
+      const result = await updateVenue(fixture.db, fixture.banquet, fixture.maya, details({
+        highlights: [
+          "  Banquet chairs and tables for 100 ",
+          "Fast   Wi-Fi",
+          "fast wi-fi",
+          "",
+          "Power backup",
+        ],
+      }));
+      assert.equal(result.ok, true);
+
+      const updated = await getVenueBySlug("test-banquet", fixture.db);
+      assert.deepEqual(updated?.highlights, [
+        "Banquet chairs and tables for 100",
+        "Fast Wi-Fi",
+        "Power backup",
+      ]);
+
+      // A venue with no listed features reads back as an empty list.
+      const rooftop = await getVenueBySlug("test-rooftop", fixture.db);
+      assert.deepEqual(rooftop?.highlights, []);
+
+      // Out-of-range entries and too many features are rejected and nothing is saved.
+      const tooShort = validateVenueDetails(details({ highlights: ["x"] }));
+      assert.equal(tooShort.ok, false);
+      assert.match(tooShort.ok ? "" : tooShort.message, /2 to 80 characters/);
+      const tooLong = validateVenueDetails(details({ highlights: ["x".repeat(81)] }));
+      assert.equal(tooLong.ok, false);
+      const tooMany = validateVenueDetails(
+        details({ highlights: Array.from({ length: 13 }, (_, index) => `Feature ${index + 1}`) }),
+      );
+      assert.equal(tooMany.ok, false);
+      assert.match(tooMany.ok ? "" : tooMany.message, /at most 12/);
+
+      const stillSaved = await getVenueBySlug("test-banquet", fixture.db);
+      assert.equal(stillSaved?.highlights.length, 3);
     } finally {
       await fixture.close();
     }

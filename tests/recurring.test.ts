@@ -38,6 +38,7 @@ function details(overrides: Partial<VenueDetailsDraft> = {}): VenueDetailsDraft 
     capacity: 100,
     price: 42000,
     amenities: ["Free parking"],
+    highlights: [],
     openWeekdays: [0, 1, 2, 3, 4, 5, 6],
     ...overrides,
   };

@@ -22,7 +22,12 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
   device from **Account settings**
 - Browse every approved venue with photos, capacity, per-slot price and amenities
 - Describe what you need in plain English ("wedding hall in Bangalore for 300 guests under ₹5 lakhs") and get ranked matches
-- Filter by city, space type, minimum guests, maximum price, amenity and sort order
+- Filter by city, space type, minimum and maximum guests, maximum price, amenity and sort
+  order
+- See each venue's rating, review count and newest guest review excerpt on its card; open the
+  venue for the features inside the venue (chairs, Wi-Fi, power backup and more), the amenities,
+  a rating summary and every guest review; owners see the rating and newest review in the owner
+  studio
 - See a 7-day availability grid per venue — morning, afternoon and evening slots
 - Request one or more slots for the same day in a single request, with guest count and a note
 - Request a full day — all three slots as one group, billed as three slots
@@ -35,6 +40,8 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 **For venue owners**
 
 - Publish a listing with photos, description, capacity, price and amenities
+- List the features inside the venue (chairs, Wi-Fi, power backup and more) so guests can picture
+  the space; they appear in the **Inside the venue** section of the venue page
 - Edit a listing after publishing, set which weekdays it is open and block whole dates on the
   calendar
 - Every new listing enters a moderation queue before it appears in search
@@ -77,8 +84,8 @@ server — the UI never decides permissions, and neither entry point can drift f
 
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
-| GET | `/api/venues` | public | Filters plus `near=lat,lng` for distance sorting |
-| GET | `/api/venues/search?q=` | public | Plain-English venue search with parsed intent and `match_score` |
+| GET | `/api/venues` | public | Filters (`capacity` min guests, `maxCapacity` max guests) plus `near=lat,lng` for distance sorting; includes the newest review excerpt |
+| GET | `/api/venues/search?q=` | public | Plain-English venue search with parsed intent, `maxCapacity` max-guests filter, `match_score` and the newest review excerpt |
 | GET | `/api/venues/[slug]/availability?date=` | public | Slot states, `closed` and `blocked` flags and per-slot price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for received ones |
 | POST | `/api/bookings` | session (guest) | Multi-slot request, requires `Idempotency-Key`; `slots: ["full-day"]` holds all three slots |
@@ -190,7 +197,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 278 tests in 70 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 281 tests in 70 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -210,6 +217,9 @@ so there is one implementation to keep honest:
 - Pending and rejected listings stay out of search and 404 for guests, other owners and visitors,
   while the owning venue and moderators can still preview them
 - Registration validation, case-insensitive duplicate email detection and scrypt password checks
+- Plain-English search: city, guests, budget and occasion parsing; a maximum guest count is a
+  hard filter in the listing query and the smart search; venue reads return the newest review
+  comment and author (null when there are no reviews) for the card excerpts
 - Google sign-in: the redirect carries the callback and state, the state cookie round-trips, the
   ID token signature and claims (issuer, audience, expiry, verified email) are checked, a new
   Google account gets no usable password and is already verified, a matching verified email
@@ -241,9 +251,12 @@ so there is one implementation to keep honest:
   types, capped at 50%, and applied when a deposit is captured so a later rate change never
   rewrites an existing payout; the admin ledger shows the split, totals the commission and marks
   a manual payout complete once, with its transfer reference
-- An owner edits only their own venue (name, price, capacity, amenities, photo, open days) and
-  blocks dates on it; a blocked date rejects new single and multi-slot requests and queues no
-  notification, removing the block frees the date, and another owner gets a not-found error
+- An owner edits only their own venue (name, price, capacity, amenities, features inside the
+  venue, photo, open days) and blocks dates on it; a blocked date rejects new single and
+  multi-slot requests and queues no notification, removing the block frees the date, and another
+  owner gets a not-found error
+- Features inside the venue keep their order, drop blanks and case-insensitive duplicates, need
+  2 to 80 characters each, cap at 12 items, and read back as an empty list when none are saved
 - A venue closed on a weekday rejects validation and booking attempts with a clear message and
   holds nothing; a full-day request expands to one group with a row for every slot, clashes with
   a single-slot hold and rolls the whole day back

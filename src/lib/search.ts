@@ -37,6 +37,8 @@ export type VenueSearchInput = {
   city?: string;
   type?: string;
   capacity?: number;
+  /** Largest capacity the guest will accept (hard filter). */
+  maxCapacity?: number;
   maxPrice?: number;
   amenity?: string;
   sort?: string;
@@ -383,6 +385,7 @@ export async function searchVenues(
       city: city ?? undefined,
       type: type ?? undefined,
       capacity: minCapacity ?? 0,
+      maxCapacity: input.maxCapacity || undefined,
       maxPrice: maxPrice ?? 0,
       amenity: input.amenity || undefined,
       sort: input.sort,

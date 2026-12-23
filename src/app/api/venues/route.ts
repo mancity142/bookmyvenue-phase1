@@ -7,7 +7,8 @@ export const dynamic = "force-dynamic";
 /**
  * GET /api/venues
  *
- * Filters: q, city, type, capacity, price, amenity, sort.
+ * Filters: q, city, type, capacity (minimum guests), maxCapacity (maximum guests),
+ * price (maximum per slot), amenity, sort.
  * `near=12.9716,77.5946` adds `distance_km` and sorts by proximity, which is how the
  * venue cards decide what "near me" means.
  */
@@ -21,6 +22,7 @@ export async function GET(request: Request) {
     city: value("city"),
     type: value("type"),
     capacity: Number(value("capacity")) || 0,
+    maxCapacity: Number(value("maxCapacity")) || 0,
     maxPrice: Number(value("price")) || 0,
     amenity: value("amenity"),
     sort: value("sort"),
