@@ -1,11 +1,31 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { authenticate, createSession, destroySession, getCurrentUser, homeFor, type Role } from "@/lib/auth";
+import { changePassword, getAccountSecurity } from "@/lib/account";
+import { authenticate, createSession, destroySession, getCurrentUser, homeFor, revokeSessions } from "@/lib/auth";
 import { payDeposit } from "@/lib/checkout";
 import { getDb, WEEKDAYS } from "@/lib/db";
+import {
+  issueVerificationEmail,
+  requestEmailVerification,
+  verifyEmailWithToken,
+} from "@/lib/email-verification";
+import {
+  checkThrottle,
+  clearThrottle,
+  clientIp,
+  loginEmailKey,
+  loginIpKey,
+  LOGIN_EMAIL_RULE,
+  LOGIN_IP_RULE,
+  recordThrottleEvent,
+  throttleMessage,
+  type ThrottleEntry,
+} from "@/lib/login-throttle";
 import { hashPassword } from "@/lib/password";
+import { requestPasswordReset, resetPasswordWithToken } from "@/lib/password-reset";
 import { getVenueById } from "@/lib/queries";
 import {
   blockVenueDate,
@@ -16,10 +36,12 @@ import {
   safeNextPath,
   unblockVenueDate,
   updateVenue,
+  validateAccountEmail,
   validateRegistration,
   validateSlotBooking,
   validateVenueDetails,
 } from "@/lib/rules";
+import { siteBaseUrl } from "@/lib/urls";
 import { cityCentre, geocodeVenueAddress } from "@/lib/geo";
 import { markAllNotificationsRead, setWhatsappPhone } from "@/lib/notifications";
 import { savePayoutAccount, settlePayout } from "@/lib/payouts";
@@ -30,6 +52,12 @@ import { uploadVenuePhoto } from "@/lib/storage";
 function text(form: FormData, key: string): string {
   const value = form.get(key);
   return typeof value === "string" ? value.trim() : "";
+}
+
+/** Form text exactly as typed, for passwords (never trimmed). */
+function rawText(form: FormData, key: string): string {
+  const value = form.get(key);
+  return typeof value === "string" ? value : "";
 }
 
 function fail(path: string, message: string): never {
@@ -46,13 +74,15 @@ function slugify(value: string): string {
 }
 
 export async function registerAction(form: FormData) {
-  const name = text(form, "name");
-  const email = text(form, "email").toLowerCase();
-  const password = text(form, "password");
   const role = text(form, "role") === "owner" ? "owner" : "renter";
 
-  const validation = validateRegistration({ name, email, password });
+  const validation = validateRegistration({
+    name: text(form, "name"),
+    email: text(form, "email"),
+    password: rawText(form, "password"),
+  });
   if (!validation.ok) fail("/register", validation.message);
+  const { name, email, password } = validation.value;
 
   const db = await getDb();
   if (await emailTaken(db, email)) {
@@ -80,18 +110,45 @@ export async function registerAction(form: FormData) {
     throw error;
   }
 
-  await createSession(userId);
-  redirect(homeFor(role as Role));
+  // New password accounts stay unverified until the emailed link is opened.
+  await issueVerificationEmail(
+    db,
+    { id: userId, name, email },
+    siteBaseUrl(await headers()),
+  );
+  redirect(`/verify-email?sent=1&email=${encodeURIComponent(email)}`);
 }
 
 export async function loginAction(form: FormData) {
-  const email = text(form, "email");
-  const password = text(form, "password");
+  const email = text(form, "email").toLowerCase();
+  const password = rawText(form, "password");
   const next = text(form, "next");
+  const path = `/login${next ? `?next=${encodeURIComponent(next)}` : ""}`;
+
+  const db = await getDb();
+  const ip = clientIp(await headers());
+  const emailKey = loginEmailKey(email);
+  const entries: ThrottleEntry[] = [{ key: emailKey, rule: LOGIN_EMAIL_RULE }];
+  if (ip) entries.push({ key: loginIpKey(ip), rule: LOGIN_IP_RULE });
+
+  const throttle = await checkThrottle(db, entries);
+  if (throttle.blocked) fail(path, throttleMessage("sign-in", throttle.retryAfterMinutes));
 
   const user = await authenticate(email, password);
-  if (!user) fail(`/login${next ? `?next=${encodeURIComponent(next)}` : ""}`, "Email or password is incorrect.");
+  if (!user) {
+    await recordThrottleEvent(db, entries.map((entry) => entry.key));
+    fail(path, "Email or password is incorrect.");
+  }
 
+  const security = await getAccountSecurity(db, user.id);
+  if (!security?.emailVerified) {
+    fail(
+      path,
+      "Verify your email address before signing in. Open the link we sent, or request a new one on the verify page.",
+    );
+  }
+
+  await clearThrottle(db, [emailKey]);
   await createSession(user.id);
   redirect(safeNextPath(next, homeFor(user.role)));
 }
@@ -99,6 +156,80 @@ export async function loginAction(form: FormData) {
 export async function logoutAction() {
   await destroySession();
   redirect("/");
+}
+
+/** Signs the user out on every device by revoking all old session cookies. */
+export async function logoutEverywhereAction() {
+  const user = await getCurrentUser();
+  if (user) await revokeSessions(user.id);
+  await destroySession();
+  redirect("/login?signedout=1");
+}
+
+export async function changePasswordAction(form: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect(`/login?next=${encodeURIComponent("/account")}`);
+
+  const newPassword = rawText(form, "newPassword");
+  const confirmPassword = rawText(form, "confirmPassword");
+  if (newPassword !== confirmPassword) fail("/account", "The new passwords do not match.");
+
+  const result = await changePassword(await getDb(), user.id, {
+    currentPassword: rawText(form, "currentPassword") || undefined,
+    newPassword,
+  });
+  if (!result.ok) fail("/account", result.message);
+
+  // The change revoked every old session; issue a fresh cookie for this device.
+  await createSession(user.id);
+  revalidatePath("/account");
+  redirect("/account?password=1");
+}
+
+export async function requestPasswordResetAction(form: FormData) {
+  const valid = validateAccountEmail(text(form, "email"));
+  if (!valid.ok) fail("/forgot-password", valid.message);
+
+  const requestHeaders = await headers();
+  const result = await requestPasswordReset(await getDb(), {
+    email: valid.value,
+    baseUrl: siteBaseUrl(requestHeaders),
+    ip: clientIp(requestHeaders),
+  });
+  if (!result.ok) fail("/forgot-password", result.message);
+  redirect("/forgot-password?sent=1");
+}
+
+export async function resetPasswordAction(form: FormData) {
+  const token = text(form, "token");
+  const path = `/reset-password?token=${encodeURIComponent(token)}`;
+  const newPassword = rawText(form, "newPassword");
+  const confirmPassword = rawText(form, "confirmPassword");
+  if (newPassword !== confirmPassword) fail(path, "The new passwords do not match.");
+
+  const result = await resetPasswordWithToken(await getDb(), token, newPassword);
+  if (!result.ok) fail(path, result.message);
+  redirect("/login?reset=1");
+}
+
+export async function verifyEmailAction(form: FormData) {
+  const result = await verifyEmailWithToken(await getDb(), text(form, "token"));
+  if (!result.ok) fail("/verify-email", result.message);
+  redirect("/login?verified=1");
+}
+
+export async function resendVerificationAction(form: FormData) {
+  const valid = validateAccountEmail(text(form, "email"));
+  if (!valid.ok) fail("/verify-email", valid.message);
+
+  const requestHeaders = await headers();
+  const result = await requestEmailVerification(await getDb(), {
+    email: valid.value,
+    baseUrl: siteBaseUrl(requestHeaders),
+    ip: clientIp(requestHeaders),
+  });
+  if (!result.ok) fail("/verify-email", result.message);
+  redirect(`/verify-email?resent=1&email=${encodeURIComponent(valid.value)}`);
 }
 
 export async function createBookingAction(form: FormData) {

@@ -1,5 +1,10 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
+export const PASSWORD_MIN_LENGTH = 8;
+export const PASSWORD_MAX_LENGTH = 128;
+/** Stored for accounts created through Google; never matches a password hash. */
+export const OAUTH_ONLY_PASSWORD = "google-oauth";
+
 /**
  * Password hashing with scrypt (no native/extra dependencies).
  * Stored format: scrypt$<salt-hex>$<hash-hex>

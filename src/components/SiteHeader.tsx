@@ -25,10 +25,7 @@ export default async function SiteHeader() {
         <div className="site-header__actions">
           {user ? (
             <>
-              <Link
-                href={user.role === "owner" ? "/owner" : user.role === "admin" ? "/admin" : "/dashboard"}
-                className="user-chip"
-              >
+              <Link href="/account" className="user-chip" title="Account settings">
                 <span className="avatar">{initials(user.name)}</span>
                 {user.name.split(" ")[0]}
               </Link>

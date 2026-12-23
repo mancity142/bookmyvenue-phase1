@@ -26,8 +26,9 @@ export type Fixture = {
 export async function createFixture(): Promise<Fixture> {
   const db = await openDb({ memory: true, seedDemo: false });
 
+  // Fixture accounts stand for established, verified members.
   const insertUser = db.prepare(
-    "INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?) RETURNING id",
+    "INSERT INTO users (name, email, password_hash, role, email_verified_at) VALUES (?, ?, ?, ?, datetime('now')) RETURNING id",
   );
   const password = hashPassword("Password123!");
   const maya = (

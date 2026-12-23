@@ -31,12 +31,16 @@ async function main() {
 
     if (existing) {
       await db
-        .prepare("UPDATE users SET role = 'admin', password_hash = ? WHERE id = ?")
+        .prepare(
+          "UPDATE users SET role = 'admin', password_hash = ?, email_verified_at = COALESCE(email_verified_at, datetime('now')) WHERE id = ?",
+        )
         .run(hashPassword(password), existing.id);
       console.log(`Updated ${email}: admin role and a new password.`);
     } else {
       await db
-        .prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'admin')")
+        .prepare(
+          "INSERT INTO users (name, email, password_hash, role, email_verified_at) VALUES (?, ?, ?, 'admin', datetime('now'))",
+        )
         .run(name, email, hashPassword(password));
       console.log(`Created admin ${email}.`);
     }

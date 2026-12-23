@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { AMENITIES, SLOTS, VENUE_TYPES } from "./db";
 import { expireStaleHolds, holdExpiresAt, holdWindowHours } from "./expiry";
 import { notifyBookingRequest } from "./notifications";
+import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "./password";
 import { openDepositOnConfirmation, refundPayment } from "./payments";
 import { slotLockKeys, type SlotLock, type SlotLocker } from "./slots";
 
@@ -40,13 +41,47 @@ export function isKnownSlot(slot: string): boolean {
 
 export type RegistrationDraft = { name: string; email: string; password: string };
 
+export const NAME_MIN_LENGTH = 2;
+export const NAME_MAX_LENGTH = 80;
+export const EMAIL_MAX_LENGTH = 254;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export function validateAccountName(input: string): Result<string> {
+  const name = input.trim();
+  if (name.length < NAME_MIN_LENGTH) return invalid("Enter your full name.");
+  if (name.length > NAME_MAX_LENGTH) {
+    return invalid(`Name must be at most ${NAME_MAX_LENGTH} characters.`);
+  }
+  return { ok: true, value: name };
+}
+
+export function validateAccountEmail(input: string): Result<string> {
+  const email = input.trim().toLowerCase();
+  if (!email || email.length > EMAIL_MAX_LENGTH || !EMAIL_PATTERN.test(email)) {
+    return invalid("Enter a valid email address.");
+  }
+  return { ok: true, value: email };
+}
+
+/** Passwords are kept exactly as typed (no trimming); 8 to 128 characters. */
+export function validateNewPassword(password: string): Result<string> {
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    return invalid(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+  }
+  if (password.length > PASSWORD_MAX_LENGTH) {
+    return invalid(`Password must be at most ${PASSWORD_MAX_LENGTH} characters.`);
+  }
+  return { ok: true, value: password };
+}
+
 export function validateRegistration(draft: RegistrationDraft): Result<RegistrationDraft> {
-  if (draft.name.length < 2) return invalid("Enter your full name.");
-  if (!EMAIL_PATTERN.test(draft.email)) return invalid("Enter a valid email address.");
-  if (draft.password.length < 8) return invalid("Password must be at least 8 characters.");
-  return { ok: true, value: draft };
+  const name = validateAccountName(draft.name);
+  if (!name.ok) return invalid(name.message);
+  const email = validateAccountEmail(draft.email);
+  if (!email.ok) return invalid(email.message);
+  const password = validateNewPassword(draft.password);
+  if (!password.ok) return invalid(password.message);
+  return { ok: true, value: { name: name.value, email: email.value, password: password.value } };
 }
 
 export async function emailTaken(db: Db, email: string): Promise<boolean> {

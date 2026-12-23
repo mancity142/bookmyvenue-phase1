@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cache } from "react";
 import { getDb } from "./db";
-import { verifyPassword } from "./password";
+import { PASSWORD_MAX_LENGTH, verifyPassword } from "./password";
 
 const COOKIE_NAME = "bmv_session";
 const SESSION_DAYS = 30;
@@ -34,8 +34,16 @@ function sign(payload: string): string {
 }
 
 export async function createSession(userId: number) {
+  const row = await (await getDb())
+    .prepare("SELECT session_version FROM users WHERE id = ?")
+    .get<{ session_version: number }>(userId);
   const payload = Buffer.from(
-    JSON.stringify({ uid: userId, exp: Date.now() + SESSION_DAYS * 86_400_000 }),
+    JSON.stringify({
+      uid: userId,
+      exp: Date.now() + SESSION_DAYS * 86_400_000,
+      // Bumped by password changes and "sign out everywhere" to revoke old cookies.
+      sv: row?.session_version ?? 0,
+    }),
   ).toString("base64url");
 
   const store = await cookies();
@@ -65,7 +73,7 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
   const actual = Buffer.from(signature);
   if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
 
-  let parsed: { uid?: number; exp?: number };
+  let parsed: { uid?: number; exp?: number; sv?: number };
   try {
     parsed = JSON.parse(Buffer.from(payload, "base64url").toString());
   } catch {
@@ -74,11 +82,21 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
   if (!parsed.uid || !parsed.exp || parsed.exp < Date.now()) return null;
 
   const user = await (await getDb())
-    .prepare("SELECT id, name, email, role FROM users WHERE id = ?")
-    .get<SessionUser>(parsed.uid);
+    .prepare("SELECT id, name, email, role, session_version FROM users WHERE id = ?")
+    .get<SessionUser & { session_version: number }>(parsed.uid);
+  if (!user) return null;
+  // Cookies issued before a password change or "sign out everywhere" carry an older version.
+  if ((parsed.sv ?? 0) !== user.session_version) return null;
 
-  return user ?? null;
+  return { id: user.id, name: user.name, email: user.email, role: user.role };
 });
+
+/** Invalidates every existing session cookie for one user by bumping the stored version. */
+export async function revokeSessions(userId: number) {
+  await (await getDb())
+    .prepare("UPDATE users SET session_version = session_version + 1 WHERE id = ?")
+    .run(userId);
+}
 
 export async function requireUser(role?: Role, returnTo = "/dashboard"): Promise<SessionUser> {
   const user = await getCurrentUser();
@@ -96,6 +114,7 @@ export function homeFor(role: Role): string {
 }
 
 export async function authenticate(email: string, password: string): Promise<SessionUser | null> {
+  if (password.length > PASSWORD_MAX_LENGTH) return null;
   const row = await (await getDb())
     .prepare("SELECT id, name, email, role, password_hash FROM users WHERE lower(email) = lower(?)")
     .get<SessionUser & { password_hash: string }>(email.trim());

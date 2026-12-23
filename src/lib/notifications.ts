@@ -24,7 +24,10 @@ export const INBOX_LIMIT = 12;
 /** Notifications one delivery run picks up, so a backlog is drained in batches. */
 export const DELIVERY_BATCH = 100;
 
-export type NotificationKind = "booking.requested";
+export type NotificationKind =
+  | "booking.requested"
+  | "account.password_reset"
+  | "account.email_verification";
 export type NotificationStatus = "pending" | "sent" | "failed";
 
 export type Notification = {
@@ -117,6 +120,76 @@ export async function notifyBookingRequest(
   return result.changes === 0 ? null : result.lastInsertRowid;
 }
 
+export type PasswordResetNotice = {
+  userId: number;
+  name: string;
+  /** Absolute link to /reset-password with the one-time token. */
+  resetUrl: string;
+  expiresMinutes: number;
+  /** Unique per issued token, so two requests can both be delivered. */
+  dedupeKey: string;
+};
+
+/**
+ * Queues a password reset email through the same outbox as booking notifications.
+ * The reset link is never shown in the in-app inbox.
+ */
+export async function notifyPasswordReset(
+  db: Db,
+  notice: PasswordResetNotice,
+): Promise<number | null> {
+  const firstName = notice.name.trim().split(/\s+/)[0] || "there";
+  const subject = "Reset your BookMyVenue password";
+  const body =
+    `Hi ${firstName}, we received a request to reset your BookMyVenue password. ` +
+    `Open this link within ${notice.expiresMinutes} minutes: ${notice.resetUrl} ` +
+    `If you did not ask for this, you can ignore this message; your password will not change.`;
+  const result = await db
+    .prepare(
+      `INSERT INTO notifications (user_id, kind, dedupe_key, subject, body, action_url)
+       VALUES (?, 'account.password_reset', ?, ?, ?, ?)
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
+    )
+    .run(notice.userId, notice.dedupeKey, subject, body, notice.resetUrl);
+  return result.changes === 0 ? null : result.lastInsertRowid;
+}
+
+export type EmailVerificationNotice = {
+  userId: number;
+  name: string;
+  /** Absolute link to /verify-email with the one-time token. */
+  verifyUrl: string;
+  expiresHours: number;
+  /** Unique per issued token, so two requests can both be delivered. */
+  dedupeKey: string;
+};
+
+/**
+ * Queues an email verification link through the outbox. Like password resets it
+ * is excluded from the in-app inbox.
+ */
+export async function notifyEmailVerification(
+  db: Db,
+  notice: EmailVerificationNotice,
+): Promise<number | null> {
+  const firstName = notice.name.trim().split(/\s+/)[0] || "there";
+  const subject = "Verify your email for BookMyVenue";
+  const body =
+    `Hi ${firstName}, confirm your email address for BookMyVenue. ` +
+    `Open this link within ${notice.expiresHours} hours: ${notice.verifyUrl} ` +
+    `If you did not create an account, you can ignore this message.`;
+  const result = await db
+    .prepare(
+      `INSERT INTO notifications (user_id, kind, dedupe_key, subject, body, action_url)
+       VALUES (?, 'account.email_verification', ?, ?, ?, ?)
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
+    )
+    .run(notice.userId, notice.dedupeKey, subject, body, notice.verifyUrl);
+  return result.changes === 0 ? null : result.lastInsertRowid;
+}
+
 /**
  * Queues the notifications a database is missing for requests that are still pending,
  * so upgrading an existing install (and the demo seed) fills the owner inbox without
@@ -175,7 +248,7 @@ export async function listNotifications(
   return db
     .prepare(
       `SELECT * FROM notifications
-       WHERE user_id = ?${options.unreadOnly ? " AND read_at IS NULL" : ""}
+       WHERE user_id = ? AND kind = 'booking.requested'${options.unreadOnly ? " AND read_at IS NULL" : ""}
        ORDER BY id DESC LIMIT ?`,
     )
     .all<InboxItem>(userId, options.limit ?? INBOX_LIMIT);
@@ -183,7 +256,9 @@ export async function listNotifications(
 
 export async function unreadNotificationCount(db: Db, userId: number): Promise<number> {
   const row = await db
-    .prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL")
+    .prepare(
+      "SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND kind = 'booking.requested' AND read_at IS NULL",
+    )
     .get<{ n: number }>(userId);
   return row?.n ?? 0;
 }
@@ -195,7 +270,9 @@ export async function markAllNotificationsRead(
   now: Date = new Date(),
 ): Promise<number> {
   const result = await db
-    .prepare("UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL")
+    .prepare(
+      "UPDATE notifications SET read_at = ? WHERE user_id = ? AND kind = 'booking.requested' AND read_at IS NULL",
+    )
     .run(sqlTimestamp(now), userId);
   return result.changes;
 }
@@ -424,7 +501,12 @@ export function consoleTransport(
   };
 }
 
-/** The transport the app and the CLI use for this environment. */
+/**
+ * The transport the app and the CLI use for this environment. Password reset and
+ * email verification links are readable messages: they go by webhook or Resend
+ * email, and are printed to the console (for `npm run notify`) when only WhatsApp
+ * is configured.
+ */
 export function outboxTransport(
   env: Record<string, string | undefined> = process.env,
 ): { transport: NotificationTransport; channel: "webhook" | "email" | "whatsapp" | "console" } {
@@ -448,7 +530,14 @@ export function outboxTransport(
         "Set WHATSAPP_PHONE_ID to your WhatsApp Cloud API phone number id when WHATSAPP_TOKEN is set.",
       );
     }
-    return { transport: whatsappTransport({ token: whatsappToken, phoneId }), channel: "whatsapp" };
+    const whatsapp = whatsappTransport({ token: whatsappToken, phoneId });
+    const print = consoleTransport();
+    const transport: NotificationTransport = async (notification) => {
+      // Links cannot be delivered through the booking WhatsApp template.
+      if (notification.kind !== "booking.requested") return print(notification);
+      return whatsapp(notification);
+    };
+    return { transport, channel: "whatsapp" };
   }
 
   return { transport: consoleTransport(), channel: "console" };

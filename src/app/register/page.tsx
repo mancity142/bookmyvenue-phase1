@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { registerAction } from "@/app/actions";
+import { GoogleSignInButton } from "@/components/GoogleSignInButton";
 import { getCurrentUser, homeFor } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -63,11 +64,11 @@ export default async function RegisterPage({ searchParams }: Props) {
 
             <label className="field">
               <span>Full name</span>
-              <input name="name" autoComplete="name" required minLength={2} placeholder="Riya Nair" />
+              <input name="name" autoComplete="name" required minLength={2} maxLength={80} placeholder="Riya Nair" />
             </label>
             <label className="field">
               <span>Email</span>
-              <input name="email" type="email" autoComplete="email" required placeholder="you@example.com" />
+              <input name="email" type="email" autoComplete="email" required maxLength={254} placeholder="you@example.com" />
             </label>
             <label className="field">
               <span>Password</span>
@@ -77,6 +78,7 @@ export default async function RegisterPage({ searchParams }: Props) {
                 autoComplete="new-password"
                 required
                 minLength={8}
+                maxLength={128}
                 placeholder="At least 8 characters"
               />
             </label>
@@ -84,7 +86,16 @@ export default async function RegisterPage({ searchParams }: Props) {
             <button type="submit" className="button button--accent button--block">
               Create account
             </button>
+            <p className="small muted" style={{ margin: 0 }}>
+              We will send a verification link to your email address. Open it before signing in.
+            </p>
           </form>
+
+          <div className="auth__divider" role="separator">
+            <span>or</span>
+          </div>
+
+          <GoogleSignInButton href={`/api/auth/google?role=${role}`} />
 
           <p className="small muted" style={{ marginTop: "1rem" }}>
             Already have an account?{" "}

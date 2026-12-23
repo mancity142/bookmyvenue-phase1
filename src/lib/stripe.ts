@@ -47,21 +47,8 @@ export function stripeKeysConfigured(env: PaymentEnv = process.env): boolean {
   return Boolean(stripeCredentials(env).secretKey);
 }
 
-/**
- * Public base URL for Stripe's return links. `APP_URL` wins when it is an
- * http(s) link; otherwise the request's host and forwarded protocol are used.
- */
-export function siteBaseUrl(headers: Headers, env: PaymentEnv = process.env): string {
-  const configured = env.APP_URL?.trim();
-  if (configured && /^https?:\/\//i.test(configured)) return configured.replace(/\/+$/, "");
-
-  const rawHost = (headers.get("x-forwarded-host") ?? headers.get("host") ?? "127.0.0.1:3000")
-    .split(",")[0]
-    .trim();
-  const host = rawHost || "127.0.0.1:3000";
-  const proto = headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-  return `${proto === "https" ? "https" : "http"}://${host}`;
-}
+/** Public base URL for Stripe's return links; shared with password reset links. */
+export { siteBaseUrl } from "./urls";
 
 /* ------------------------------------------------------------- sessions */
 
