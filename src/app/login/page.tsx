@@ -21,6 +21,8 @@ export default async function LoginPage({ searchParams }: Props) {
   const query = await searchParams;
   const next = one(query.next);
   const error = one(query.error);
+  const reset = one(query.reset) !== "";
+  const signedOut = one(query.signedout) !== "";
   const googleHref = `/api/auth/google${next ? `?next=${encodeURIComponent(next)}` : ""}`;
 
   return (
@@ -44,18 +46,47 @@ export default async function LoginPage({ searchParams }: Props) {
           <h1 style={{ fontSize: "2rem" }}>Sign in</h1>
           <p className="muted">Use your BookMyVenue account.</p>
 
+          {reset && (
+            <div className="alert alert--success">
+              Password updated. Sign in with your new password.
+            </div>
+          )}
+          {signedOut && (
+            <div className="alert alert--success">
+              You have been signed out on every device.
+            </div>
+          )}
           {error && <div className="alert alert--error">{error}</div>}
 
           <form action={loginAction} className="form-grid">
             {next && <input type="hidden" name="next" value={next} />}
             <label className="field">
               <span>Email</span>
-              <input name="email" type="email" autoComplete="email" required placeholder="you@example.com" />
+              <input
+                name="email"
+                type="email"
+                autoComplete="email"
+                required
+                maxLength={254}
+                placeholder="you@example.com"
+              />
             </label>
             <label className="field">
               <span>Password</span>
-              <input name="password" type="password" autoComplete="current-password" required placeholder="••••••••" />
+              <input
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                required
+                maxLength={128}
+                placeholder="••••••••"
+              />
             </label>
+            <p className="small muted" style={{ margin: 0 }}>
+              <Link href="/forgot-password" style={{ textDecoration: "underline" }}>
+                Forgot password?
+              </Link>
+            </p>
             <button type="submit" className="button button--accent button--block">
               Sign in
             </button>

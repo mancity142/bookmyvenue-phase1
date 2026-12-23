@@ -64,11 +64,11 @@ export default async function RegisterPage({ searchParams }: Props) {
 
             <label className="field">
               <span>Full name</span>
-              <input name="name" autoComplete="name" required minLength={2} placeholder="Riya Nair" />
+              <input name="name" autoComplete="name" required minLength={2} maxLength={80} placeholder="Riya Nair" />
             </label>
             <label className="field">
               <span>Email</span>
-              <input name="email" type="email" autoComplete="email" required placeholder="you@example.com" />
+              <input name="email" type="email" autoComplete="email" required maxLength={254} placeholder="you@example.com" />
             </label>
             <label className="field">
               <span>Password</span>
@@ -78,6 +78,7 @@ export default async function RegisterPage({ searchParams }: Props) {
                 autoComplete="new-password"
                 required
                 minLength={8}
+                maxLength={128}
                 placeholder="At least 8 characters"
               />
             </label>

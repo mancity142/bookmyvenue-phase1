@@ -1,5 +1,6 @@
 import { createPublicKey, randomBytes, verify } from "node:crypto";
 import type { Db } from "./db";
+import { OAUTH_ONLY_PASSWORD } from "./password";
 
 export const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 export const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
@@ -7,16 +8,18 @@ export const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 export const GOOGLE_STATE_COOKIE = "bmv_google_state";
 
 const GOOGLE_ISSUERS = new Set(["accounts.google.com", "https://accounts.google.com"]);
-/** Accounts created through Google have no usable password, so password sign-in can never match. */
-const PASSWORD_PLACEHOLDER = "google-oauth";
+const NAME_MAX_LENGTH = 80;
+const EMAIL_MAX_LENGTH = 254;
 
 export type GoogleConfig = { clientId: string; clientSecret: string };
 export type GoogleProfile = { sub: string; email: string; name: string };
 export type GoogleAccount = { id: number; name: string; email: string; role: "renter" | "owner" | "admin" };
-export type GoogleOutcome<T> = { ok: true; value: T } | { ok: false; message: string };
+export type GoogleOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; message: string; reason?: "unknown_key" };
 
-function invalid<T>(message: string): GoogleOutcome<T> {
-  return { ok: false, message };
+function invalid<T>(message: string, reason?: "unknown_key"): GoogleOutcome<T> {
+  return { ok: false, message, reason };
 }
 
 /** Google sign-in is on only when both OAuth credentials are set. */
@@ -122,7 +125,9 @@ export function verifyGoogleClaims(
 
   const sub = typeof payload.sub === "string" ? payload.sub : "";
   const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
-  if (!sub || !email) return invalid("Google did not share an email address.");
+  if (!sub || !email || email.length > EMAIL_MAX_LENGTH) {
+    return invalid("Google did not share an email address.");
+  }
 
   const verified = payload.email_verified === true || payload.email_verified === "true";
   if (!verified) return invalid("Your Google email address is not verified.");
@@ -148,7 +153,7 @@ export function verifyGoogleIdToken(
   if (header.alg !== "RS256") return invalid("Google sign-in returned an invalid token.");
 
   const jwk = options.jwks.find((key) => key.kid === header.kid && key.kty === "RSA" && key.n && key.e);
-  if (!jwk) return invalid("Google sign-in returned an invalid token.");
+  if (!jwk) return invalid("Google sign-in returned an invalid token.", "unknown_key");
 
   let verified = false;
   try {
@@ -176,9 +181,12 @@ function maxAgeSeconds(response: Response): number {
 }
 
 /** Google's signing keys, cached in memory until their Cache-Control max-age ends. */
-export async function fetchGoogleJwks(fetchImpl: typeof fetch = fetch): Promise<Jwk[]> {
+export async function fetchGoogleJwks(
+  fetchImpl: typeof fetch = fetch,
+  options: { force?: boolean } = {},
+): Promise<Jwk[]> {
   const now = Date.now();
-  if (jwksCache && jwksCache.expiresAt > now) return jwksCache.keys;
+  if (!options.force && jwksCache && jwksCache.expiresAt > now) return jwksCache.keys;
 
   const response = await fetchImpl(GOOGLE_JWKS_URL);
   if (!response.ok) throw new Error(`Google key request failed (${response.status}).`);
@@ -233,8 +241,15 @@ export async function completeGoogleSignIn(options: {
     const exchanged = await exchangeGoogleCode(options);
     if (!exchanged.ok) return exchanged;
 
-    const jwks = options.jwks ?? (await fetchGoogleJwks(options.fetchImpl));
-    return verifyGoogleIdToken(exchanged.value, { clientId: options.config.clientId, jwks });
+    let jwks = options.jwks ?? (await fetchGoogleJwks(options.fetchImpl));
+    let result = verifyGoogleIdToken(exchanged.value, { clientId: options.config.clientId, jwks });
+    // Google rotated its keys since the cache was filled: refetch once and retry.
+    if (!result.ok && result.reason === "unknown_key" && !options.jwks) {
+      clearGoogleJwksCache();
+      jwks = await fetchGoogleJwks(options.fetchImpl, { force: true });
+      result = verifyGoogleIdToken(exchanged.value, { clientId: options.config.clientId, jwks });
+    }
+    return result;
   } catch {
     return invalid("Google sign-in failed. Try again.");
   }
@@ -258,41 +273,53 @@ export async function signInWithGoogle(
   db: Db,
   profile: GoogleProfile,
   requestedRole: "renter" | "owner" = "renter",
-): Promise<GoogleAccount> {
+): Promise<GoogleOutcome<GoogleAccount>> {
+  const email = profile.email.trim().toLowerCase();
+  if (!email || email.length > EMAIL_MAX_LENGTH) {
+    return invalid("Google sign-in returned an invalid email address.");
+  }
+
   const bySub = await db
     .prepare("SELECT id, name, email, role FROM users WHERE google_sub = ?")
     .get<GoogleAccount>(profile.sub);
-  if (bySub) return bySub;
+  if (bySub) return { ok: true, value: bySub };
 
   const byEmail = await db
     .prepare("SELECT id, name, email, role, google_sub FROM users WHERE lower(email) = lower(?)")
-    .get<GoogleAccount & { google_sub: string | null }>(profile.email);
+    .get<GoogleAccount & { google_sub: string | null }>(email);
   if (byEmail) {
+    if (byEmail.google_sub && byEmail.google_sub !== profile.sub) {
+      return invalid("That email is already linked to a different Google account.");
+    }
     if (!byEmail.google_sub) {
       await db.prepare("UPDATE users SET google_sub = ? WHERE id = ?").run(profile.sub, byEmail.id);
     }
-    return { id: byEmail.id, name: byEmail.name, email: byEmail.email, role: byEmail.role };
+    return {
+      ok: true,
+      value: { id: byEmail.id, name: byEmail.name, email: byEmail.email, role: byEmail.role },
+    };
   }
 
   const role = requestedRole === "owner" ? "owner" : "renter";
+  const name = profile.name.trim().slice(0, NAME_MAX_LENGTH) || "Guest";
   try {
     const created = await db
       .prepare(
         "INSERT INTO users (name, email, password_hash, role, google_sub) VALUES (?, ?, ?, ?, ?) RETURNING id",
       )
-      .run(profile.name, profile.email, PASSWORD_PLACEHOLDER, role, profile.sub);
-    return { id: created.lastInsertRowid, name: profile.name, email: profile.email, role };
+      .run(name, email, OAUTH_ONLY_PASSWORD, role, profile.sub);
+    return { ok: true, value: { id: created.lastInsertRowid, name, email, role } };
   } catch (error) {
     if (!isDuplicate(error)) throw error;
     // A parallel callback created the account first; use the row it wrote.
     const linked = await db
       .prepare("SELECT id, name, email, role FROM users WHERE google_sub = ?")
       .get<GoogleAccount>(profile.sub);
-    if (linked) return linked;
+    if (linked) return { ok: true, value: linked };
     const raced = await db
       .prepare("SELECT id, name, email, role FROM users WHERE lower(email) = lower(?)")
       .get<GoogleAccount>(profile.email);
-    if (raced) return raced;
+    if (raced) return { ok: true, value: raced };
     throw error;
   }
 }

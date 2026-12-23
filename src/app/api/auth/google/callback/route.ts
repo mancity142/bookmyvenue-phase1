@@ -44,7 +44,10 @@ export async function GET(request: Request) {
   });
   if (!profile.ok) return fail(profile.message);
 
-  const user = await signInWithGoogle(await getDb(), profile.value, saved.role);
+  const signedIn = await signInWithGoogle(await getDb(), profile.value, saved.role);
+  if (!signedIn.ok) return fail(signedIn.message);
+
+  const user = signedIn.value;
   await createSession(user.id);
   return NextResponse.redirect(new URL(safeNextPath(saved.next, homeFor(user.role)), origin));
 }

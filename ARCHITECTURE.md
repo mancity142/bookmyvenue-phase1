@@ -225,6 +225,40 @@ so a full-day request is one booking group with one row per slot, priced as thre
 existing partial unique index (`bookings_live_slot`) then makes a full-day request clash with any
 single-slot hold that day, and the all-or-nothing transaction rolls the whole group back.
 
+### 3d. Accounts and sessions
+
+- **Passwords.** `src/lib/password.ts` hashes with scrypt (16-byte salt, 64-byte hash) and
+  exports the 8–128 character limits. `validateRegistration`, `validateAccountName`,
+  `validateAccountEmail` and `validateNewPassword` in `src/lib/rules.ts` enforce name 2–80,
+  email at most 254 (stored lowercase) and password 8–128 kept exactly as typed. Google-only
+  accounts store the placeholder `google-oauth`, which never matches `verifyPassword`.
+- **Sign-in throttling.** `src/lib/login-throttle.ts` keeps a sliding window of events in
+  `throttle_events`. `loginAction` checks the account email (5 failures / 15 min) and client
+  address (20 / 15 min) before calling `authenticate`, records a failure on a miss, and clears
+  the email key on success. Password reset requests use the same storage under `reset:` keys
+  (3 per email / 15 min, 10 per address / hour). Accounts and address keys are separate, so one
+  bad mailbox does not block another from the same network unless the address limit is reached.
+- **Sessions.** `createSession` signs `{ uid, exp, sv }` into the httpOnly cookie; `sv` is the
+  account's `session_version`. `getCurrentUser` compares it on every request, so bumping the
+  column (password change, password reset, sign out everywhere) invalidates every old cookie at
+  once while role and name changes still apply live. The current device gets a fresh cookie.
+- **Password change.** `changePassword` in `src/lib/account.ts` verifies the current password
+  for accounts that have one, rejects reusing it, lets a Google-only account set a first
+  password, writes the new hash, bumps `session_version` and clears the sign-in lockout.
+- **Password reset.** `src/lib/password-reset.ts` stores the SHA-256 hash of a random 32-byte
+  token in `password_resets` with a 30-minute expiry. A new request marks older unused tokens
+  used. `resetPasswordWithToken` claims the token with a conditional update inside a transaction
+  (so two parallel submissions cannot both succeed), sets the password, bumps
+  `session_version`, marks the account's tokens used and clears the lockout. The link is queued
+  as an `account.password_reset` notification through the existing outbox and is excluded from
+  the owner inbox queries (`kind = 'booking.requested'`). It goes by webhook or Resend email; a
+  WhatsApp-only setup falls back to the console transport so `npm run notify` prints the link.
+- **Google.** The callback refetches Google's keys once when an ID token names an unknown key
+  id (key rotation), caps new display names at 80 characters, and refuses to link an email that
+  already belongs to a different `google_sub`.
+- **Page guards.** `/dashboard` requires `renter`; `/owner*` requires `owner`; `/admin` requires
+  `admin`; `/account` and `/checkout/<ref>` require any signed-in user and scope data by user id.
+
 ---
 
 ## 4. JSON API
@@ -306,7 +340,8 @@ replicas. The database constraint keeps correctness in that case.
 
 ```
 users              id, name, email (unique on lower(email)), password_hash, role, whatsapp_phone,
-                   created_at
+                   google_sub (unique when set, Google account id), session_version (default 0,
+                   bumped to revoke old cookies), created_at
 venues             id, owner_id → users, slug UNIQUE, name, tagline, description, type, city,
                    address, capacity, price_per_slot, amenities (JSON text), image, open_weekdays
                    (comma-separated weekday numbers, all seven by default),
@@ -330,9 +365,12 @@ payout_events      id, transfer_id, event, payout_id, outcome, created_at
 settings           key PK, value, updated_at (commission_bps holds the flat rate in basis points)
 payment_events     id, reference, type, duplicate, created_at (append-only delivery audit)
 idempotency_keys   key + user_id (PK), endpoint, request_hash, status, status_code, response
-notifications      id, user_id → users, kind, dedupe_key, subject, body, action_url,
-                   status: pending|sent|failed, attempts, last_error, created_at,
-                   sent_at, read_at, UNIQUE(user_id, kind, dedupe_key)
+notifications      id, user_id → users, kind: booking.requested|account.password_reset, dedupe_key,
+                   subject, body, action_url, status: pending|sent|failed, attempts, last_error,
+                   created_at, sent_at, read_at, UNIQUE(user_id, kind, dedupe_key)
+password_resets    id, user_id → users, token_hash UNIQUE (SHA-256 of the link token),
+                   expires_at, used_at, created_at
+throttle_events    id, identifier (e.g. login:email:a@b.c, login:ip:…, reset:email:…), created_at
 venue_blocks       id, venue_id → venues, date, reason, created_at, UNIQUE(venue_id, date)
 reviews            id, venue_id, user_id, rating 1–5, comment, UNIQUE(venue_id, user_id)
 ```
@@ -402,7 +440,7 @@ cities and coordinates are real places.
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | for Razorpay | Create one checkout order per deposit group |
 | `RAZORPAY_WEBHOOK_SECRET` | for Razorpay webhooks | Verify `X-Razorpay-Signature` on `POST /api/payments/webhook` |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | for Stripe | Create one Checkout Session per deposit group; verify `Stripe-Signature` on `POST /api/payments/webhook` |
-| `APP_URL` | no | Public base URL for Stripe's return links; defaults to the request host |
+| `APP_URL` | no | Public base URL for Stripe's return links and password reset links; defaults to the request host |
 | `PAYOUT_PROVIDER` | no | `demo` (default, settles locally) or `razorpayx` (sends owner payout transfers) |
 | `RAZORPAYX_KEY_ID`, `RAZORPAYX_KEY_SECRET` | for RazorpayX payouts | Create one payout transfer per due payout in `npm run payouts` |
 | `RAZORPAYX_ACCOUNT_NUMBER` | for RazorpayX payouts | Platform payout account number that funds the transfers |
@@ -420,7 +458,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 257 tests over 61 suites with the Node test runner against an in-memory Postgres
+`npm test` runs 271 tests over 67 suites with the Node test runner against an in-memory Postgres
 fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
@@ -438,7 +476,11 @@ accounts (validation, upsert, ownership) and payout transfers (stubbed RazorpayX
 transfer id stored once, failure keeps the row pending with its error, missing account, missing
 credentials, demo and other providers) and payout webhooks (payload parsing, failure and
 reversal reopening a payout for retry, refunded booking cancelling it instead, stale events and
-manual settlements ignored, processed marking paid once).
+manual settlements ignored, processed marking paid once), account security (name/email/password
+limits, passwords kept untrimmed, sliding-window login throttling per email and address with
+window recovery and clearing, password change for password and Google-only accounts, session
+version bumps, reset tokens hashed and single-use with expiry, superseding links and rate limits,
+Google linking conflicts and key rotation refetch).
 
 Not covered automatically: a live Redis server (the adapter is unit-tested with a stub and the
 in-memory client; point `REDIS_URL` at Redis for an integration run), the public Nominatim endpoint,

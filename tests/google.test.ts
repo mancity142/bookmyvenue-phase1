@@ -3,6 +3,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, it } from "node:test";
 import { verifyPassword } from "../src/lib/password";
 import {
+  clearGoogleJwksCache,
   completeGoogleSignIn,
   createGoogleState,
   decodeGoogleState,
@@ -189,15 +190,62 @@ describe("Google ID token checks", () => {
   });
 });
 
+describe("Google key rotation", () => {
+  it("refetches Google's keys once when a token names a new key id", async () => {
+    clearGoogleJwksCache();
+    const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const rotatedJwk: Jwk = {
+      kid: "rotated-key",
+      alg: "RS256",
+      ...(pair.publicKey.export({ format: "jwk" }) as { kty: string; n: string; e: string }),
+    };
+    const header = Buffer.from(
+      JSON.stringify({ alg: "RS256", typ: "JWT", kid: "rotated-key" }),
+    ).toString("base64url");
+    const payload = Buffer.from(JSON.stringify(validClaims())).toString("base64url");
+    const idToken = `${header}.${payload}.${sign("RSA-SHA256", Buffer.from(`${header}.${payload}`), pair.privateKey).toString("base64url")}`;
+    let keyRequests = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      if (String(input) === "https://oauth2.googleapis.com/token") {
+        return new Response(JSON.stringify({ id_token: idToken }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      keyRequests += 1;
+      const keys = keyRequests === 1 ? JWKS : [rotatedJwk];
+      return new Response(JSON.stringify({ keys }), {
+        status: 200,
+        headers: { "content-type": "application/json", "cache-control": "max-age=3600" },
+      });
+    }) as typeof fetch;
+    try {
+      const result = await completeGoogleSignIn({
+        code: "one-time-code",
+        config: { clientId: "test-client-id", clientSecret: "secret" },
+        redirectUri: "http://127.0.0.1:3000/api/auth/google/callback",
+        fetchImpl,
+      });
+      assert.equal(result.ok, true);
+      assert.equal(keyRequests, 2);
+    } finally {
+      clearGoogleJwksCache();
+    }
+  });
+});
+
 describe("Google accounts", () => {
   it("creates a new guest account without a usable password", async () => {
     const fixture = await createFixture();
     try {
-      const user = await signInWithGoogle(fixture.db, {
+      const created = await signInWithGoogle(fixture.db, {
         sub: "sub-new",
         email: "new.guest@example.com",
         name: "New Guest",
       });
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
+      const user = created.value;
       assert.equal(user.role, "renter");
       assert.equal(user.email, "new.guest@example.com");
 
@@ -217,11 +265,14 @@ describe("Google accounts", () => {
   it("links a matching email account and keeps its role and password", async () => {
     const fixture = await createFixture();
     try {
-      const user = await signInWithGoogle(fixture.db, {
+      const linked = await signInWithGoogle(fixture.db, {
         sub: "sub-maya",
         email: "MAYA@test.local",
         name: "Maya From Google",
       });
+      assert.equal(linked.ok, true);
+      if (!linked.ok) return;
+      const user = linked.value;
       assert.equal(user.id, fixture.maya);
       assert.equal(user.role, "owner");
       assert.equal(user.name, "Maya Kapoor");
@@ -237,7 +288,8 @@ describe("Google accounts", () => {
         email: "other.address@example.com",
         name: "Maya From Google",
       });
-      assert.equal(again.id, fixture.maya);
+      assert.equal(again.ok, true);
+      if (again.ok) assert.equal(again.value.id, fixture.maya);
     } finally {
       await fixture.close();
     }
@@ -251,7 +303,8 @@ describe("Google accounts", () => {
         { sub: "sub-owner", email: "new.owner@example.com", name: "New Owner" },
         "owner",
       );
-      assert.equal(owner.role, "owner");
+      assert.equal(owner.ok, true);
+      if (owner.ok) assert.equal(owner.value.role, "owner");
     } finally {
       await fixture.close();
     }
