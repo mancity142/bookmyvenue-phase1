@@ -378,8 +378,8 @@ of silently dropping it. Uploads are validated as JPEG, PNG or WebP up to 4 MB b
 The bucket (or CDN in front of it) must serve objects publicly; the app stores only the resulting
 URL in `venues.image`.
 
-Set `SESSION_SECRET` in the environment before running in production; the built-in fallback is for
-local development only.
+Set `SESSION_SECRET` in the environment before running in production. A production server refuses
+to sign session cookies without it; the built-in fallback is for local development only.
 
 ### Deposits and payment webhooks
 

@@ -7,7 +7,18 @@ import { verifyPassword } from "./password";
 
 const COOKIE_NAME = "bmv_session";
 const SESSION_DAYS = 30;
-const SECRET = process.env.SESSION_SECRET ?? "bookmyvenue-dev-secret";
+/**
+ * Real deployments must set their own `SESSION_SECRET`. The development default is
+ * only for local runs, so a production server never signs cookies with a known key.
+ */
+function sessionSecret(): string {
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (secret) return secret;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("SESSION_SECRET must be set in production.");
+  }
+  return "bookmyvenue-dev-secret";
+}
 
 export type Role = "renter" | "owner" | "admin";
 
@@ -19,7 +30,7 @@ export type SessionUser = {
 };
 
 function sign(payload: string): string {
-  return createHmac("sha256", SECRET).update(payload).digest("base64url");
+  return createHmac("sha256", sessionSecret()).update(payload).digest("base64url");
 }
 
 export async function createSession(userId: number) {
