@@ -271,13 +271,16 @@ whitespace do not change the identity of a request.
 "wedding hall in Bangalore for 300 guests under ₹5 lakhs". `parseVenueQuery` turns the sentence
 into a structured intent: city (with aliases such as Bangalore/Bengaluru), named venue type,
 guest count, budget per slot (lakhs, crores and `k` are understood), amenities and occasion
-(wedding, party, meeting, workshop, shoot, cultural). The hard filters (city, type, capacity,
-budget, amenity) go to Postgres through `listVenues`; the returned candidates are then scored by
-lexical overlap, occasion/concept match (for example wedding → Banquet hall, Outdoor lawn), the
-requested amenities, rating/review signals and capacity fit. `GET /api/venues/search?q=` returns
-the parsed intent and each venue's `match_score`; explicit query parameters override what was
-parsed. The `/venues` page uses the same function when the search box is filled, and an explicit
-sort order still wins over relevance.
+(wedding, party, meeting, workshop, shoot, cultural). A guest count is never read as a price:
+"under 300 guests" sets capacity 300 and no budget. The hard filters (city, capacity, budget,
+amenity) go to Postgres through `listVenues`. A venue type named in the sentence is a ranking
+boost, not a hard filter; only the type filter from the form filters by type. The returned
+candidates are then scored by lexical overlap, occasion/concept match (for example wedding →
+Banquet hall, Outdoor lawn), the named type, the requested amenities, rating/review signals
+(counted only when the venue has at least one review) and capacity fit.
+`GET /api/venues/search?q=` returns the parsed intent and each venue's `match_score`; explicit
+query parameters override what was parsed. The `/venues` page uses the same function when the
+search box is filled, and an explicit sort order still wins over relevance.
 
 The parser is deterministic TypeScript with no external AI calls, no embedding key and no new
 dependency, so it runs the same against Neon and the embedded PGlite test database. The app keeps
@@ -415,7 +418,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 242 tests over 57 suites with the Node test runner against an in-memory Postgres
+`npm test` runs 246 tests over 58 suites with the Node test runner against an in-memory Postgres
 fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
@@ -427,7 +430,8 @@ Resend and WhatsApp transports with a stubbed HTTP call, WhatsApp number validat
 administration (listing edits, ownership checks, calendar blocks rejecting requests and freeing
 the date again), recurring open weekdays (parsing, validation, rejecting requests on closed days)
 and full-day holds (expansion to three slots, clash with a single-slot hold, rollback), plain-English
-venue search (intent parsing, aliases, budget units, hard filters, relevance ranking, pending listings hidden), payout
+venue search (intent parsing, aliases, budget units, guest counts kept out of prices, type boost
+versus type filter, review-weighted rating, hard filters, relevance ranking, pending listings hidden), payout
 accounts (validation, upsert, ownership) and payout transfers (stubbed RazorpayX HTTP: payload,
 transfer id stored once, failure keeps the row pending with its error, missing account, missing
 credentials, demo and other providers) and payout webhooks (payload parsing, failure and
