@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { registerAction } from "@/app/actions";
+import { GoogleSignInButton } from "@/components/GoogleSignInButton";
 import { getCurrentUser, homeFor } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -85,6 +86,12 @@ export default async function RegisterPage({ searchParams }: Props) {
               Create account
             </button>
           </form>
+
+          <div className="auth__divider" role="separator">
+            <span>or</span>
+          </div>
+
+          <GoogleSignInButton href={`/api/auth/google?role=${role}`} />
 
           <p className="small muted" style={{ marginTop: "1rem" }}>
             Already have an account?{" "}

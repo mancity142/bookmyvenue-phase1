@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { loginAction } from "@/app/actions";
+import { GoogleSignInButton } from "@/components/GoogleSignInButton";
 import { getCurrentUser, homeFor } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +21,7 @@ export default async function LoginPage({ searchParams }: Props) {
   const query = await searchParams;
   const next = one(query.next);
   const error = one(query.error);
+  const googleHref = `/api/auth/google${next ? `?next=${encodeURIComponent(next)}` : ""}`;
 
   return (
     <div className="auth">
@@ -58,6 +60,12 @@ export default async function LoginPage({ searchParams }: Props) {
               Sign in
             </button>
           </form>
+
+          <div className="auth__divider" role="separator">
+            <span>or</span>
+          </div>
+
+          <GoogleSignInButton href={googleHref} />
 
           <p className="small muted" style={{ marginTop: "1rem" }}>
             New here?{" "}

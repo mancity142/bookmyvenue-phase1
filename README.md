@@ -17,6 +17,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 
 **For guests**
 
+- Sign up or sign in with email and password, or with Google
 - Browse every approved venue with photos, capacity, per-slot price and amenities
 - Describe what you need in plain English ("wedding hall in Bangalore for 300 guests under ₹5 lakhs") and get ranked matches
 - Filter by city, space type, minimum guests, maximum price, amenity and sort order
@@ -127,6 +128,8 @@ deployed instance at a real provider with `PAYMENT_CHECKOUT_URL` and `PAYMENT_WE
 - **OpenStreetMap** embed and Nominatim geocoding — maps without an API key
 - **Hand-written CSS design system** (`src/app/globals.css`) — no UI framework to fight
 - **scrypt** password hashing and signed, httpOnly session cookies (`node:crypto`)
+- **Sign in with Google** (optional) — OAuth 2.0 authorisation-code flow with ID-token verification
+  in `node:crypto`; off until `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set
 
 No third-party accounts, no API keys, nothing to configure to run it locally.
 
@@ -185,7 +188,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 246 tests in 58 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 266 tests in 65 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -205,6 +208,10 @@ so there is one implementation to keep honest:
 - Pending and rejected listings stay out of search and 404 for guests, other owners and visitors,
   while the owning venue and moderators can still preview them
 - Registration validation, case-insensitive duplicate email detection and scrypt password checks
+- Google sign-in: the redirect carries the callback and state, the state cookie round-trips, the
+  ID token signature and claims (issuer, audience, expiry, verified email) are checked, a new
+  Google account gets no usable password, and a matching email links to the existing account and
+  keeps its role
 - A booking request queues exactly one owner notification, read state is per owner, and the
   outbox delivers each one once, retries failures and parks them after the attempt limit;
   the Resend and WhatsApp transports send with a stub and keep a rejected row pending, and
@@ -259,6 +266,7 @@ src/
     ├── db.ts                   # Postgres schema on start, seed and connection pool
     ├── queries.ts              # read model (venues, bookings, reviews, stats)
     ├── auth.ts                 # sessions, password verification, role guards
+    ├── google.ts               # Google OAuth redirect, ID-token checks and account linking
     ├── idempotency.ts          # exactly-once keys for POST /api/bookings
     ├── slots.ts                # Redis slot locks + availability cache (memory fallback)
     ├── geo.ts                  # coordinates, haversine, OpenStreetMap helpers
@@ -279,7 +287,8 @@ data/                           # embedded Postgres data at runtime (git-ignored
 Postgres tables, created and indexed on start by `applySchema`:
 
 ```
-users (id, name, email, password_hash, role: renter|owner|admin)
+users (id, name, email, password_hash, role: renter|owner|admin, whatsapp_phone,
+       google_sub — Google account id once linked)
 venues (id, owner_id → users, slug, name, tagline, description, type, city, address,
         capacity, price_per_slot, amenities (JSON text), image, open_weekdays (comma-separated
         weekday numbers, all seven by default), latitude, longitude,
@@ -380,6 +389,32 @@ URL in `venues.image`.
 
 Set `SESSION_SECRET` in the environment before running in production. A production server refuses
 to sign session cookies without it; the built-in fallback is for local development only.
+
+### Sign in with Google
+
+`/login` and `/register` show a **Continue with Google** button. Google sign-in needs one OAuth
+client of your own in Google Cloud; it adds no npm dependency and uses the same session cookie as
+password sign-in.
+
+1. In the Google Cloud console open **APIs & Services → Credentials → Create credentials → OAuth
+   client ID** and choose **Web application**.
+2. Add the authorised redirect URIs: `http://127.0.0.1:3000/api/auth/google/callback` for local
+   work and `https://<your-host>/api/auth/google/callback` for the deployed site.
+3. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (see `.env.example`). `GOOGLE_REDIRECT_URI`
+   overrides the callback URL when it should not come from the request host.
+
+How it works:
+
+- `GET /api/auth/google` stores a random state value in a short-lived httpOnly cookie and redirects
+  to Google. `/register?role=owner` carries the owner choice through the flow.
+- `GET /api/auth/google/callback` checks the state, swaps the code for an ID token at Google's
+  token endpoint, verifies the token's RS256 signature against Google's published keys, and checks
+  the issuer, audience, expiry and a verified email address (`src/lib/google.ts`).
+- An existing account with the same email is linked to the Google account and keeps its role and
+  password. A new account gets the chosen role and no usable password, so only Google can sign in
+  to it. Google's account id is stored in `users.google_sub`.
+- Without the two variables each button returns to `/login` with “Google sign-in is not set up
+  yet.”, so an unconfigured site never sends users to a broken Google screen.
 
 ### Deposits and payment webhooks
 

@@ -394,6 +394,8 @@ cities and coordinates are real places.
 | `DATABASE_URL` | production | Postgres connection string (Neon, RDS, local); schema and indexes are created on start |
 | `PGLITE_PATH` | no | Directory for embedded PGlite when `DATABASE_URL` is unset, defaults to `data/pgdata` |
 | `SESSION_SECRET` | production | HMAC key for session cookies |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | for Google sign-in | OAuth client for the Continue with Google flow on `/login` and `/register` |
+| `GOOGLE_REDIRECT_URI` | no | Fixed Google callback URL; defaults to the request host plus `/api/auth/google/callback` |
 | `REDIS_URL` | no | Enables Redis locks/cache; otherwise in-process |
 | `REDIS_PREFIX` | no | Key namespace, defaults to `bmv` |
 | `PAYMENTS_ENABLED`, `PAYMENT_PROVIDER`, `PAYMENT_WEBHOOK_SECRET` | no / webhooks | Deposit slice |
@@ -418,7 +420,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 246 tests over 58 suites with the Node test runner against an in-memory Postgres
+`npm test` runs 266 tests over 65 suites with the Node test runner against an in-memory Postgres
 fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
