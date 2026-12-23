@@ -25,6 +25,7 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
     city: one(params.city),
     type: one(params.type),
     capacity: Number(one(params.capacity)) || 0,
+    maxCapacity: Number(one(params.maxCapacity)) || 0,
     maxPrice: Number(one(params.price)) || 0,
     amenity: one(params.amenity),
     sort: one(params.sort) || "recommended",
@@ -50,7 +51,13 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
       ].filter(Boolean)
     : [];
   const hasFilters = Boolean(
-    filters.q || filters.city || filters.type || filters.capacity || filters.maxPrice || filters.amenity,
+    filters.q ||
+      filters.city ||
+      filters.type ||
+      filters.capacity ||
+      filters.maxCapacity ||
+      filters.maxPrice ||
+      filters.amenity,
   );
 
   return (
@@ -64,6 +71,7 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
           <p className="muted" style={{ marginTop: "0.5rem" }}>
             {venues.length} {venues.length === 1 ? "space" : "spaces"} available
             {filters.capacity ? ` for ${filters.capacity}+ guests` : ""}
+            {filters.maxCapacity ? ` up to ${filters.maxCapacity} guests` : ""}
             {filters.q ? ` matching “${filters.q}”` : ""}.
           </p>
           {understood.length > 0 && (
@@ -128,10 +136,20 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
                 <input name="capacity" type="number" min={1} defaultValue={filters.capacity || ""} />
               </label>
               <label className="field" style={{ flex: 1 }}>
-                <span>Max ₹ / slot</span>
-                <input name="price" type="number" min={0} step={500} defaultValue={filters.maxPrice || ""} />
+                <span>Max guests</span>
+                <input
+                  name="maxCapacity"
+                  type="number"
+                  min={1}
+                  defaultValue={filters.maxCapacity || ""}
+                />
               </label>
             </div>
+
+            <label className="field">
+              <span>Max ₹ / slot</span>
+              <input name="price" type="number" min={0} step={500} defaultValue={filters.maxPrice || ""} />
+            </label>
 
             <label className="field">
               <span>Amenity</span>

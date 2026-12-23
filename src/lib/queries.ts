@@ -24,6 +24,9 @@ export type Venue = {
   status: "pending" | "approved" | "rejected";
   rating: number | null;
   review_count: number;
+  /** Comment and author of the newest review, for excerpt cards. */
+  latest_review: string | null;
+  latest_review_author: string | null;
 };
 
 type VenueRow = Omit<Venue, "amenities" | "open_weekdays"> & {
@@ -50,11 +53,15 @@ function toVenue(row: VenueRow): Venue {
 
   // Embedded Postgres returns ROUND(AVG(...)) as text, so normalise it here.
   const rating = row.rating === null ? null : Number(row.rating);
+  const latestReview = row.latest_review?.trim() ? row.latest_review : null;
+  const latestReviewAuthor = row.latest_review_author?.trim() ? row.latest_review_author : null;
 
   return {
     ...row,
     rating: rating !== null && Number.isFinite(rating) ? rating : null,
     review_count: Number(row.review_count) || 0,
+    latest_review: latestReview,
+    latest_review_author: latestReview ? latestReviewAuthor : null,
     amenities,
     open_weekdays,
   };
@@ -63,7 +70,11 @@ function toVenue(row: VenueRow): Venue {
 const VENUE_SELECT = `
   SELECT v.*, v.price_per_slot AS price, u.name AS owner_name,
     (SELECT ROUND(AVG(r.rating), 1) FROM reviews r WHERE r.venue_id = v.id) AS rating,
-    (SELECT COUNT(*) FROM reviews r WHERE r.venue_id = v.id) AS review_count
+    (SELECT COUNT(*) FROM reviews r WHERE r.venue_id = v.id) AS review_count,
+    (SELECT r.comment FROM reviews r WHERE r.venue_id = v.id ORDER BY r.id DESC LIMIT 1)
+      AS latest_review,
+    (SELECT ru.name FROM reviews r JOIN users ru ON ru.id = r.user_id
+      WHERE r.venue_id = v.id ORDER BY r.id DESC LIMIT 1) AS latest_review_author
   FROM venues v
   JOIN users u ON u.id = v.owner_id
 `;
@@ -72,7 +83,10 @@ export type VenueFilters = {
   q?: string;
   city?: string;
   type?: string;
+  /** Minimum guests the venue must seat. */
   capacity?: number;
+  /** Largest guest count the guest will consider; venues with a bigger capacity are excluded. */
+  maxCapacity?: number;
   maxPrice?: number;
   amenity?: string;
   sort?: string;
@@ -100,6 +114,10 @@ export async function listVenues(filters: VenueFilters, database?: Db): Promise<
   if (filters.capacity) {
     where.push("v.capacity >= ?");
     params.push(filters.capacity);
+  }
+  if (filters.maxCapacity) {
+    where.push("v.capacity <= ?");
+    params.push(filters.maxCapacity);
   }
   if (filters.maxPrice) {
     where.push("v.price_per_slot <= ?");

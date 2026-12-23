@@ -543,6 +543,31 @@ textarea {
   border-top: 1px solid #f0eadc;
 }
 
+.venue-card__review {
+  margin: 0.15rem 0 0.35rem;
+  padding: 0.5rem 0.65rem;
+  background: #f8f4ea;
+  border-left: 2px solid var(--forest);
+  border-radius: 6px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.venue-card__review-quote {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.venue-card__review-author {
+  display: block;
+  margin-top: 0.2rem;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
 .price {
   font-family: var(--display);
   font-size: 1.12rem;

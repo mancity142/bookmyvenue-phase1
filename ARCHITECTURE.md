@@ -284,8 +284,8 @@ single-slot hold that day, and the all-or-nothing transaction rolls the whole gr
 
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
-| GET | `/api/venues` | public | `q, city, type, capacity, price, amenity, sort, limit`; `near=lat,lng` adds `distance_km` and sorts by proximity |
-| GET | `/api/venues/search?q=` | public | Plain-English search: parses city, guests, budget, type, amenities and occasion, then ranks approved venues (`match_score`) |
+| GET | `/api/venues` | public | `q, city, type, capacity` (min guests), `maxCapacity` (max guests), `price, amenity, sort, limit`; `near=lat,lng` adds `distance_km` and sorts by proximity; each venue carries its newest review excerpt |
+| GET | `/api/venues/search?q=` | public | Plain-English search: parses city, guests, budget, type, amenities and occasion, applies `capacity` and `maxCapacity` as hard filters, then ranks approved venues (`match_score`) |
 | GET | `/api/venues/[slug]/availability?date=` | public | Cached slot states, `closed` and `blocked` flags and price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for an owner's received requests |
 | POST | `/api/bookings` | session (renter) | Requires `Idempotency-Key`; creates a multi-slot request (`full-day` holds all three slots) |
@@ -325,8 +325,12 @@ whitespace do not change the identity of a request.
 into a structured intent: city (with aliases such as Bangalore/Bengaluru), named venue type,
 guest count, budget per slot (lakhs, crores and `k` are understood), amenities and occasion
 (wedding, party, meeting, workshop, shoot, cultural). A guest count is never read as a price:
-"under 300 guests" sets capacity 300 and no budget. The hard filters (city, capacity, budget,
-amenity) go to Postgres through `listVenues`. A venue type named in the sentence is a ranking
+"under 300 guests" sets capacity 300 and no budget. The hard filters (city, capacity minimum and maximum,
+budget, amenity) go to Postgres through `listVenues`. `maxCapacity` is an explicit filter on the
+`/venues` form, both venue APIs and `searchVenues`; a venue with capacity above it is excluded.
+Each venue read also carries `latest_review` and `latest_review_author` (the newest review
+ordered by id, both null when there are none) for the excerpt on venue cards, on the home page
+and search results, and in the owner studio. A venue type named in the sentence is a ranking
 boost, not a hard filter; only the type filter from the form filters by type. The returned
 candidates are then scored by lexical overlap, occasion/concept match (for example wedding →
 Banquet hall, Outdoor lawn), the named type, the requested amenities, rating/review signals

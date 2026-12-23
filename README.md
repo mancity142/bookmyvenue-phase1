@@ -22,7 +22,10 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
   device from **Account settings**
 - Browse every approved venue with photos, capacity, per-slot price and amenities
 - Describe what you need in plain English ("wedding hall in Bangalore for 300 guests under ₹5 lakhs") and get ranked matches
-- Filter by city, space type, minimum guests, maximum price, amenity and sort order
+- Filter by city, space type, minimum and maximum guests, maximum price, amenity and sort
+  order
+- See each venue's rating, review count and newest guest review excerpt on its card; open the
+  venue for the full reviews, and owners see the rating and newest review in the owner studio
 - See a 7-day availability grid per venue — morning, afternoon and evening slots
 - Request one or more slots for the same day in a single request, with guest count and a note
 - Request a full day — all three slots as one group, billed as three slots
@@ -77,8 +80,8 @@ server — the UI never decides permissions, and neither entry point can drift f
 
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
-| GET | `/api/venues` | public | Filters plus `near=lat,lng` for distance sorting |
-| GET | `/api/venues/search?q=` | public | Plain-English venue search with parsed intent and `match_score` |
+| GET | `/api/venues` | public | Filters (`capacity` min guests, `maxCapacity` max guests) plus `near=lat,lng` for distance sorting; includes the newest review excerpt |
+| GET | `/api/venues/search?q=` | public | Plain-English venue search with parsed intent, `maxCapacity` max-guests filter, `match_score` and the newest review excerpt |
 | GET | `/api/venues/[slug]/availability?date=` | public | Slot states, `closed` and `blocked` flags and per-slot price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for received ones |
 | POST | `/api/bookings` | session (guest) | Multi-slot request, requires `Idempotency-Key`; `slots: ["full-day"]` holds all three slots |
@@ -190,7 +193,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 278 tests in 70 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 280 tests in 70 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -210,6 +213,9 @@ so there is one implementation to keep honest:
 - Pending and rejected listings stay out of search and 404 for guests, other owners and visitors,
   while the owning venue and moderators can still preview them
 - Registration validation, case-insensitive duplicate email detection and scrypt password checks
+- Plain-English search: city, guests, budget and occasion parsing; a maximum guest count is a
+  hard filter in the listing query and the smart search; venue reads return the newest review
+  comment and author (null when there are no reviews) for the card excerpts
 - Google sign-in: the redirect carries the callback and state, the state cookie round-trips, the
   ID token signature and claims (issuer, audience, expiry, verified email) are checked, a new
   Google account gets no usable password and is already verified, a matching verified email

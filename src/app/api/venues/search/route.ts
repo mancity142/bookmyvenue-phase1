@@ -9,8 +9,9 @@ export const dynamic = "force-dynamic";
  * Plain-English venue search. `q` may carry the city, guest count, budget,
  * venue type, occasion and amenities ("wedding hall in Bangalore for 300
  * guests under ₹5 lakhs"). Explicit query parameters override what was parsed
- * from `q`. Results carry `match_score` and are ranked by relevance unless a
- * `sort` is given.
+ * from `q`. `capacity` is the minimum guest count and `maxCapacity` the maximum.
+ * Results carry `match_score` and the latest review excerpt, and are ranked by
+ * relevance unless a `sort` is given.
  */
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
@@ -24,6 +25,7 @@ export async function GET(request: Request) {
     city: value("city"),
     type: value("type"),
     capacity: Number(value("capacity")) || 0,
+    maxCapacity: Number(value("maxCapacity")) || 0,
     maxPrice: Number(value("price")) || 0,
     amenity: value("amenity"),
     sort: value("sort"),
