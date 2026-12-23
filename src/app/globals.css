@@ -1159,19 +1159,6 @@ tr:last-child td {
   color: #57544a;
 }
 
-.demo-accounts {
-  border-top: 1px solid var(--line);
-  margin-top: 1.5rem;
-  padding-top: 1rem;
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
-.demo-accounts code {
-  font-size: 0.78rem;
-  color: var(--ink);
-}
-
 @media (max-width: 960px) {
   .search-card {
     grid-template-columns: 1fr 1fr;

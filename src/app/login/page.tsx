@@ -66,21 +66,6 @@ export default async function LoginPage({ searchParams }: Props) {
             </Link>
             .
           </p>
-
-          <div className="demo-accounts">
-            <strong>Demo accounts</strong> (seed data, password <code>Password123!</code>)
-            <ul style={{ margin: "0.4rem 0 0", paddingLeft: "1rem" }}>
-              <li>
-                Guest — <code>renter@bookmyvenue.com</code>
-              </li>
-              <li>
-                Venue owner — <code>owner@bookmyvenue.com</code>
-              </li>
-              <li>
-                Moderator — <code>admin@bookmyvenue.com</code>
-              </li>
-            </ul>
-          </div>
         </div>
       </div>
     </div>

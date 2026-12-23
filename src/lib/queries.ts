@@ -48,7 +48,16 @@ function toVenue(row: VenueRow): Venue {
   }
   const open_weekdays = weekdays.size > 0 ? [...weekdays].sort((a, b) => a - b) : [0, 1, 2, 3, 4, 5, 6];
 
-  return { ...row, amenities, open_weekdays };
+  // Embedded Postgres returns ROUND(AVG(...)) as text, so normalise it here.
+  const rating = row.rating === null ? null : Number(row.rating);
+
+  return {
+    ...row,
+    rating: rating !== null && Number.isFinite(rating) ? rating : null,
+    review_count: Number(row.review_count) || 0,
+    amenities,
+    open_weekdays,
+  };
 }
 
 const VENUE_SELECT = `
