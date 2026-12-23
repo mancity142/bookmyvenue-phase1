@@ -420,7 +420,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 266 tests over 65 suites with the Node test runner against an in-memory Postgres
+`npm test` runs 257 tests over 61 suites with the Node test runner against an in-memory Postgres
 fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
