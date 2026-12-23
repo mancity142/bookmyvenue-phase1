@@ -24,7 +24,10 @@ export const INBOX_LIMIT = 12;
 /** Notifications one delivery run picks up, so a backlog is drained in batches. */
 export const DELIVERY_BATCH = 100;
 
-export type NotificationKind = "booking.requested" | "account.password_reset";
+export type NotificationKind =
+  | "booking.requested"
+  | "account.password_reset"
+  | "account.email_verification";
 export type NotificationStatus = "pending" | "sent" | "failed";
 
 export type Notification = {
@@ -149,6 +152,41 @@ export async function notifyPasswordReset(
        RETURNING id`,
     )
     .run(notice.userId, notice.dedupeKey, subject, body, notice.resetUrl);
+  return result.changes === 0 ? null : result.lastInsertRowid;
+}
+
+export type EmailVerificationNotice = {
+  userId: number;
+  name: string;
+  /** Absolute link to /verify-email with the one-time token. */
+  verifyUrl: string;
+  expiresHours: number;
+  /** Unique per issued token, so two requests can both be delivered. */
+  dedupeKey: string;
+};
+
+/**
+ * Queues an email verification link through the outbox. Like password resets it
+ * is excluded from the in-app inbox.
+ */
+export async function notifyEmailVerification(
+  db: Db,
+  notice: EmailVerificationNotice,
+): Promise<number | null> {
+  const firstName = notice.name.trim().split(/\s+/)[0] || "there";
+  const subject = "Verify your email for BookMyVenue";
+  const body =
+    `Hi ${firstName}, confirm your email address for BookMyVenue. ` +
+    `Open this link within ${notice.expiresHours} hours: ${notice.verifyUrl} ` +
+    `If you did not create an account, you can ignore this message.`;
+  const result = await db
+    .prepare(
+      `INSERT INTO notifications (user_id, kind, dedupe_key, subject, body, action_url)
+       VALUES (?, 'account.email_verification', ?, ?, ?, ?)
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
+    )
+    .run(notice.userId, notice.dedupeKey, subject, body, notice.verifyUrl);
   return result.changes === 0 ? null : result.lastInsertRowid;
 }
 
@@ -464,9 +502,10 @@ export function consoleTransport(
 }
 
 /**
- * The transport the app and the CLI use for this environment. Password reset
- * links are readable messages: they go by webhook or Resend email, and are
- * printed to the console (for `npm run notify`) when only WhatsApp is configured.
+ * The transport the app and the CLI use for this environment. Password reset and
+ * email verification links are readable messages: they go by webhook or Resend
+ * email, and are printed to the console (for `npm run notify`) when only WhatsApp
+ * is configured.
  */
 export function outboxTransport(
   env: Record<string, string | undefined> = process.env,
@@ -494,7 +533,8 @@ export function outboxTransport(
     const whatsapp = whatsappTransport({ token: whatsappToken, phoneId });
     const print = consoleTransport();
     const transport: NotificationTransport = async (notification) => {
-      if (notification.kind === "account.password_reset") return print(notification);
+      // Links cannot be delivered through the booking WhatsApp template.
+      if (notification.kind !== "booking.requested") return print(notification);
       return whatsapp(notification);
     };
     return { transport, channel: "whatsapp" };

@@ -20,20 +20,23 @@ export type AccountSecurity = {
   /** True when the account has a real password, not the Google-only placeholder. */
   hasPassword: boolean;
   googleLinked: boolean;
+  emailVerified: boolean;
 };
 
 export async function getAccountSecurity(db: Db, userId: number): Promise<AccountSecurity | null> {
   const row = await db
     .prepare(
-      `SELECT id, name, email, role, password_hash, google_sub, created_at
+      `SELECT id, name, email, role, password_hash, google_sub, created_at, email_verified_at
        FROM users WHERE id = ?`,
     )
-    .get<Omit<AccountSecurity, "hasPassword" | "googleLinked">>(userId);
+    .get<Omit<AccountSecurity, "hasPassword" | "googleLinked" | "emailVerified"> & { email_verified_at: string | null }>(userId);
   if (!row) return null;
+  const { email_verified_at, ...account } = row;
   return {
-    ...row,
+    ...account,
     hasPassword: row.password_hash !== OAUTH_ONLY_PASSWORD,
     googleLinked: Boolean(row.google_sub),
+    emailVerified: Boolean(email_verified_at),
   };
 }
 

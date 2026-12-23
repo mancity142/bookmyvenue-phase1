@@ -190,7 +190,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 271 tests in 67 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 278 tests in 70 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -212,15 +212,21 @@ so there is one implementation to keep honest:
 - Registration validation, case-insensitive duplicate email detection and scrypt password checks
 - Google sign-in: the redirect carries the callback and state, the state cookie round-trips, the
   ID token signature and claims (issuer, audience, expiry, verified email) are checked, a new
-  Google account gets no usable password, a matching email links to the existing account and
-  keeps its role, a different existing Google link is refused, and a rotated key triggers one
-  key refetch
+  Google account gets no usable password and is already verified, a matching verified email
+  links to the existing account and keeps its role and password, a matching unverified account
+  is taken over with its password, role and pending links reset, a different existing Google
+  link is refused, and a rotated key triggers one key refetch
 - Account security: name, email and password length limits; passwords keep their spaces; login
   throttling blocks an account after five failures, clears on success and recovers when the
   window passes; client addresses have their own limit; password change checks the current
   password, rejects a repeated password, works without one for Google-only accounts, bumps the
   session version and lifts a lockout; reset links are hashed, single-use, expire after 30
   minutes, invalidate earlier links, stay out of the inbox and are rate limited
+- Email verification: a new password account starts unverified and queues a hashed, single-use
+  24-hour link that stays out of the inbox; invalid, expired and reused links are refused; a new
+  request cancels the old link; resends are rate limited and quiet about unknown or verified
+  emails; Google takes over an unverified account and new Google accounts are verified;
+  existing accounts are backfilled as verified once
 - A booking request queues exactly one owner notification, read state is per owner, and the
   outbox delivers each one once, retries failures and parks them after the attempt limit;
   the Resend and WhatsApp transports send with a stub and keep a rejected row pending, and
@@ -263,7 +269,7 @@ src/
 │   ├── actions.ts              # all server actions (auth, bookings, venues, moderation, reviews)
 │   ├── page.tsx                # marketing home + search
 │   ├── venues/                 # browse + venue detail (availability, booking, reviews)
-│   ├── login/ register/        # auth screens
+│   ├── login/ register/ verify-email/  # auth screens and email verification
 │   ├── forgot-password/ reset-password/ account/  # password reset and account settings
 │   ├── dashboard/              # guest bookings
 │   ├── checkout/               # guest deposit checkout page
@@ -278,8 +284,10 @@ src/
     ├── auth.ts                 # sessions, password verification, role guards
     ├── google.ts               # Google OAuth redirect, ID-token checks and account linking
     ├── account.ts              # account sign-in methods and password changes
-    ├── login-throttle.ts       # sliding-window sign-in and reset request limits
+    ├── login-throttle.ts       # sliding-window sign-in, reset and verification limits
     ├── password-reset.ts       # single-use reset tokens and password reset flow
+    ├── email-verification.ts   # single-use verification links and email confirmation
+    ├── tokens.ts               # random account tokens and their SHA-256 hash
     ├── urls.ts                 # public base URL for email and provider links
     ├── idempotency.ts          # exactly-once keys for POST /api/bookings
     ├── slots.ts                # Redis slot locks + availability cache (memory fallback)
@@ -302,7 +310,8 @@ Postgres tables, created and indexed on start by `applySchema`:
 
 ```
 users (id, name, email, password_hash, role: renter|owner|admin, whatsapp_phone,
-       google_sub — Google account id once linked, session_version — bumped to revoke old cookies)
+       google_sub — Google account id once linked, session_version — bumped to revoke old cookies,
+       email_verified_at — set when the email is confirmed or by Google sign-in)
 venues (id, owner_id → users, slug, name, tagline, description, type, city, address,
         capacity, price_per_slot, amenities (JSON text), image, open_weekdays (comma-separated
         weekday numbers, all seven by default), latitude, longitude,
@@ -321,11 +330,13 @@ payout_events (id, transfer_id, event, payout_id, outcome, created_at — payout
 settings (key PK, value, updated_at — the flat commission in basis points)
 payment_events (id, reference, type, duplicate, created_at — webhook delivery audit)
 idempotency_keys (key + user_id PK, endpoint, request_hash, status, response)
-notifications (id, user_id, kind: booking.requested|account.password_reset, dedupe_key,
-               subject, body, action_url, status: pending|sent|failed, attempts, last_error,
-               created_at, sent_at, read_at; UNIQUE(user_id, kind, dedupe_key))
+notifications (id, user_id, kind: booking.requested|account.password_reset|account.email_verification,
+               dedupe_key, subject, body, action_url, status: pending|sent|failed, attempts,
+               last_error, created_at, sent_at, read_at; UNIQUE(user_id, kind, dedupe_key))
 password_resets (id, user_id → users, token_hash UNIQUE, expires_at, used_at, created_at)
-throttle_events (id, identifier, created_at — sliding-window sign-in and reset limits)
+email_verifications (id, user_id → users, token_hash UNIQUE, expires_at, used_at, created_at)
+data_migrations (name PK, applied_at — one-time data fixes, e.g. email_verified_backfill_v1)
+throttle_events (id, identifier, created_at — sliding-window sign-in, reset and verification limits)
 venue_blocks (id, venue_id → venues, date, reason, created_at, UNIQUE(venue_id, date))
 reviews (id, venue_id, user_id, rating 1–5, comment, UNIQUE(venue_id, user_id))
 ```
@@ -452,7 +463,7 @@ Passwords and sessions
 - Sessions last 30 days and are HMAC-signed, httpOnly, `SameSite=Lax`, and `Secure` in
   production.
 
-Sign-in and reset limits
+Sign-in, reset and verification limits
 
 | Action | Limit | Key |
 | --- | --- | --- |
@@ -460,12 +471,35 @@ Sign-in and reset limits
 | Password sign-in | 20 failures in 15 minutes | client address |
 | Reset link request | 3 requests in 15 minutes | account email |
 | Reset link request | 10 requests in one hour | client address |
+| Verification link request | 3 requests in 15 minutes | account email |
+| Verification link request | 10 requests in one hour | client address |
 
 The client address comes from the first `X-Forwarded-For` entry (or `X-Real-IP`). Events are
 stored in `throttle_events` in Postgres, so the limits hold across serverless instances without
 Redis. A successful sign-in, password change or password reset clears the account's sign-in
 lockout. A blocked sign-in shows “Too many sign-in attempts. Try again in N minutes.” even when
 the password is correct.
+
+Email verification
+
+- Password sign-up creates an unverified account with no session. The server stores only the
+  SHA-256 hash of a random 32-byte token in `email_verifications` with a 24-hour expiry, cancels
+  older unused tokens, and queues an `account.email_verification` notification through the
+  outbox. The page then opens `/verify-email?sent=1&email=…`.
+- Signing in with the right password before verifying is refused with a message to open the link
+  or request a new one.
+- `/verify-email?token=…` shows a confirmation form. A valid token marks the email verified once
+  and redirects to `/login?verified=1`. Invalid, expired and reused links show the error and a
+  resend form instead. Resending always shows the same message, so it does not reveal whether an
+  email has an unverified account.
+- Google sign-in proves the email address. If an unverified password account has the same email,
+  Google takes it over: the account keeps its id, but the unverified password becomes
+  `google-oauth`, the role becomes the requested one, the name comes from Google, pending
+  verification and reset links are cancelled, sessions are revoked, and the email is marked
+  verified. A verified account is linked only when it has no Google account yet, and a different
+  `google_sub` is refused. New Google accounts are verified on creation.
+- Accounts that existed when this shipped are marked verified once by a `data_migrations` marker
+  (`email_verified_backfill_v1`). Password sign-ups after that stay unverified.
 
 Forgotten passwords
 
@@ -478,9 +512,9 @@ Forgotten passwords
 3. The link opens `/reset-password?token=…`. A valid token sets the new password once, bumps
    `session_version`, marks the token and any siblings used, and lifts the sign-in lockout.
    Submitting two forms at once cannot use the same token twice.
-4. Reset links go by `NOTIFY_WEBHOOK_URL` or Resend email. With only WhatsApp configured they
-   are printed by `npm run notify`, like the local console fallback. Locally, run `npm run notify`
-   after requesting a reset to print the link.
+4. Reset and verification links go by `NOTIFY_WEBHOOK_URL` or Resend email. With only WhatsApp
+   configured they are printed by `npm run notify`, like the local console fallback. Locally, run
+   `npm run notify` after requesting a reset or sign-up to print the link.
 
 The guest dashboard (`/dashboard`) now requires the guest role, matching the owner and admin
 guards.
@@ -517,7 +551,7 @@ call returns the same reference, so a retried request never opens a second depos
 | `RAZORPAY_WEBHOOK_SECRET` | for Razorpay webhooks | Secret set on the Razorpay webhook, used to check `X-Razorpay-Signature` |
 | `STRIPE_SECRET_KEY` | for Stripe | Stripe secret key (`sk_live_…` or `sk_test_…`), used only on the server |
 | `STRIPE_WEBHOOK_SECRET` | for Stripe webhooks | Signing secret (`whsec_…`) of the Stripe webhook, used to check `Stripe-Signature` |
-| `APP_URL` | no | Public base URL for Stripe's return links and password reset links; defaults to the request host |
+| `APP_URL` | no | Public base URL for Stripe's return links, password reset links and email verification links; defaults to the request host |
 | `PAYOUT_PROVIDER` | no | `demo` (default, settles locally) or `razorpayx` (sends owner payout transfers) |
 | `RAZORPAYX_KEY_ID`, `RAZORPAYX_KEY_SECRET` | for RazorpayX payouts | RazorpayX API keys, used only on the server by `npm run payouts` |
 | `RAZORPAYX_ACCOUNT_NUMBER` | for RazorpayX payouts | Platform payout account number that funds the transfers |

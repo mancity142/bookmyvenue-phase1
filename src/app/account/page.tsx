@@ -48,7 +48,7 @@ export default async function AccountPage({ searchParams }: Props) {
           <strong>{user.name}</strong>
         </p>
         <p className="small muted" style={{ margin: "0.25rem 0" }}>
-          {user.email}
+          {user.email} {security?.emailVerified ? "\u00b7 Email verified" : ""}
         </p>
         <p className="small muted" style={{ margin: "0.25rem 0" }}>
           Role: {ROLE_LABEL[user.role] ?? user.role} · Sign-in: {methods.join(" and ")}

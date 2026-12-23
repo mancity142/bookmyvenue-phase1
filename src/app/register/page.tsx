@@ -86,6 +86,9 @@ export default async function RegisterPage({ searchParams }: Props) {
             <button type="submit" className="button button--accent button--block">
               Create account
             </button>
+            <p className="small muted" style={{ margin: 0 }}>
+              We will send a verification link to your email address. Open it before signing in.
+            </p>
           </form>
 
           <div className="auth__divider" role="separator">

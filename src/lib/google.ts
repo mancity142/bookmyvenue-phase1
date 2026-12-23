@@ -1,5 +1,6 @@
 import { createPublicKey, randomBytes, verify } from "node:crypto";
 import type { Db } from "./db";
+import { clearThrottle, loginEmailKey } from "./login-throttle";
 import { OAUTH_ONLY_PASSWORD } from "./password";
 
 export const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -264,10 +265,54 @@ function isDuplicate(error: unknown): boolean {
   );
 }
 
+type StoredGoogleAccount = GoogleAccount & {
+  google_sub: string | null;
+  email_verified_at: string | null;
+};
+
 /**
- * Finds the account for a verified Google profile. A matching email links the
- * Google identity to the existing account and keeps its role. Otherwise a new
- * account is created with no password, so only Google can sign in to it.
+ * An unverified password sign-up never proved ownership of its email address.
+ * When Google proves it instead, the verified identity takes over the account:
+ * the unverified password is removed, the role is reset to the requested one,
+ * and pending verification and reset links are cancelled. The squatter's
+ * password can no longer sign in.
+ */
+async function takeOverUnverifiedAccount(
+  db: Db,
+  existing: GoogleAccount,
+  profile: GoogleProfile,
+  requestedRole: "renter" | "owner",
+): Promise<GoogleAccount> {
+  const role = requestedRole === "owner" ? "owner" : "renter";
+  const name = profile.name.trim().slice(0, NAME_MAX_LENGTH) || existing.name;
+  await db.transaction(async () => {
+    await db
+      .prepare(
+        `UPDATE users
+         SET name = ?, password_hash = ?, role = ?, google_sub = ?,
+             email_verified_at = datetime('now'), session_version = session_version + 1
+         WHERE id = ?`,
+      )
+      .run(name, OAUTH_ONLY_PASSWORD, role, profile.sub, existing.id);
+    await db
+      .prepare("UPDATE email_verifications SET used_at = datetime('now') WHERE user_id = ? AND used_at IS NULL")
+      .run(existing.id);
+    await db
+      .prepare("UPDATE password_resets SET used_at = datetime('now') WHERE user_id = ? AND used_at IS NULL")
+      .run(existing.id);
+  });
+  await clearThrottle(db, [loginEmailKey(existing.email)]);
+  return { id: existing.id, name, email: existing.email, role };
+}
+
+/**
+ * Finds the account for a verified Google profile.
+ *
+ * - An account already linked to this Google id signs in.
+ * - A verified account with the same email is linked and keeps its role and password.
+ * - An unverified password account with the same email is taken over and its
+ *   unverified password, role and pending links are removed.
+ * - Otherwise a new verified account is created with no usable password.
  */
 export async function signInWithGoogle(
   db: Db,
@@ -280,14 +325,32 @@ export async function signInWithGoogle(
   }
 
   const bySub = await db
-    .prepare("SELECT id, name, email, role FROM users WHERE google_sub = ?")
-    .get<GoogleAccount>(profile.sub);
-  if (bySub) return { ok: true, value: bySub };
+    .prepare("SELECT id, name, email, role, email_verified_at FROM users WHERE google_sub = ?")
+    .get<GoogleAccount & { email_verified_at: string | null }>(profile.sub);
+  if (bySub) {
+    if (!bySub.email_verified_at) {
+      await db
+        .prepare("UPDATE users SET email_verified_at = datetime('now') WHERE id = ? AND email_verified_at IS NULL")
+        .run(bySub.id);
+    }
+    return {
+      ok: true,
+      value: { id: bySub.id, name: bySub.name, email: bySub.email, role: bySub.role },
+    };
+  }
 
   const byEmail = await db
-    .prepare("SELECT id, name, email, role, google_sub FROM users WHERE lower(email) = lower(?)")
-    .get<GoogleAccount & { google_sub: string | null }>(email);
+    .prepare(
+      "SELECT id, name, email, role, google_sub, email_verified_at FROM users WHERE lower(email) = lower(?)",
+    )
+    .get<StoredGoogleAccount>(email);
   if (byEmail) {
+    if (!byEmail.email_verified_at) {
+      return {
+        ok: true,
+        value: await takeOverUnverifiedAccount(db, byEmail, profile, requestedRole),
+      };
+    }
     if (byEmail.google_sub && byEmail.google_sub !== profile.sub) {
       return invalid("That email is already linked to a different Google account.");
     }
@@ -305,7 +368,8 @@ export async function signInWithGoogle(
   try {
     const created = await db
       .prepare(
-        "INSERT INTO users (name, email, password_hash, role, google_sub) VALUES (?, ?, ?, ?, ?) RETURNING id",
+        `INSERT INTO users (name, email, password_hash, role, google_sub, email_verified_at)
+         VALUES (?, ?, ?, ?, ?, datetime('now')) RETURNING id`,
       )
       .run(name, email, OAUTH_ONLY_PASSWORD, role, profile.sub);
     return { ok: true, value: { id: created.lastInsertRowid, name, email, role } };
@@ -317,9 +381,28 @@ export async function signInWithGoogle(
       .get<GoogleAccount>(profile.sub);
     if (linked) return { ok: true, value: linked };
     const raced = await db
-      .prepare("SELECT id, name, email, role FROM users WHERE lower(email) = lower(?)")
-      .get<GoogleAccount>(profile.email);
-    if (raced) return { ok: true, value: raced };
+      .prepare(
+        "SELECT id, name, email, role, google_sub, email_verified_at FROM users WHERE lower(email) = lower(?)",
+      )
+      .get<StoredGoogleAccount>(email);
+    if (raced) {
+      if (!raced.email_verified_at) {
+        return {
+          ok: true,
+          value: await takeOverUnverifiedAccount(db, raced, profile, requestedRole),
+        };
+      }
+      if (raced.google_sub && raced.google_sub !== profile.sub) {
+        return invalid("That email is already linked to a different Google account.");
+      }
+      if (!raced.google_sub) {
+        await db.prepare("UPDATE users SET google_sub = ? WHERE id = ?").run(profile.sub, raced.id);
+      }
+      return {
+        ok: true,
+        value: { id: raced.id, name: raced.name, email: raced.email, role: raced.role },
+      };
+    }
     throw error;
   }
 }

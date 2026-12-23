@@ -22,6 +22,7 @@ export default async function LoginPage({ searchParams }: Props) {
   const next = one(query.next);
   const error = one(query.error);
   const reset = one(query.reset) !== "";
+  const verified = one(query.verified) !== "";
   const signedOut = one(query.signedout) !== "";
   const googleHref = `/api/auth/google${next ? `?next=${encodeURIComponent(next)}` : ""}`;
 
@@ -49,6 +50,11 @@ export default async function LoginPage({ searchParams }: Props) {
           {reset && (
             <div className="alert alert--success">
               Password updated. Sign in with your new password.
+            </div>
+          )}
+          {verified && (
+            <div className="alert alert--success">
+              Email address verified. Sign in now.
             </div>
           )}
           {signedOut && (
@@ -85,6 +91,9 @@ export default async function LoginPage({ searchParams }: Props) {
             <p className="small muted" style={{ margin: 0 }}>
               <Link href="/forgot-password" style={{ textDecoration: "underline" }}>
                 Forgot password?
+              </Link>{" \u00b7 "}
+              <Link href="/verify-email" style={{ textDecoration: "underline" }}>
+                Verify email
               </Link>
             </p>
             <button type="submit" className="button button--accent button--block">

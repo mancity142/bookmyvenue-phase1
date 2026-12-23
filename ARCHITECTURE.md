@@ -235,13 +235,15 @@ single-slot hold that day, and the all-or-nothing transaction rolls the whole gr
 - **Sign-in throttling.** `src/lib/login-throttle.ts` keeps a sliding window of events in
   `throttle_events`. `loginAction` checks the account email (5 failures / 15 min) and client
   address (20 / 15 min) before calling `authenticate`, records a failure on a miss, and clears
-  the email key on success. Password reset requests use the same storage under `reset:` keys
-  (3 per email / 15 min, 10 per address / hour). Accounts and address keys are separate, so one
-  bad mailbox does not block another from the same network unless the address limit is reached.
+  the email key on success. Password reset and verification requests use the same storage under
+  `reset:` and `verify:` keys respectively (3 per email / 15 min, 10 per address / hour). Accounts
+  and address keys are separate, so one bad mailbox does not block another from the same network
+  unless the address limit is reached.
 - **Sessions.** `createSession` signs `{ uid, exp, sv }` into the httpOnly cookie; `sv` is the
   account's `session_version`. `getCurrentUser` compares it on every request, so bumping the
-  column (password change, password reset, sign out everywhere) invalidates every old cookie at
-  once while role and name changes still apply live. The current device gets a fresh cookie.
+  column (password change, password reset, Google takeover of an unverified account, sign out
+  everywhere) invalidates every old cookie at once while role and name changes still apply live.
+  The current device gets a fresh cookie.
 - **Password change.** `changePassword` in `src/lib/account.ts` verifies the current password
   for accounts that have one, rejects reusing it, lets a Google-only account set a first
   password, writes the new hash, bumps `session_version` and clears the sign-in lockout.
@@ -253,9 +255,26 @@ single-slot hold that day, and the all-or-nothing transaction rolls the whole gr
   as an `account.password_reset` notification through the existing outbox and is excluded from
   the owner inbox queries (`kind = 'booking.requested'`). It goes by webhook or Resend email; a
   WhatsApp-only setup falls back to the console transport so `npm run notify` prints the link.
+- **Email verification.** `src/lib/email-verification.ts` (tokens hashed with the shared
+  `src/lib/tokens.ts` helper) stores only the SHA-256 hash of a random 32-byte token in
+  `email_verifications` with a 24-hour expiry. Password sign-up creates the account with
+  `email_verified_at` NULL, no session, cancels earlier unused tokens and queues an
+  `account.email_verification` notification through the outbox; like password resets it is
+  excluded from the inbox and falls back to console delivery for `npm run notify`. `loginAction`
+  refuses a correct password while the account is unverified and clears the email throttle.
+  `verifyEmailWithToken` claims the token with a conditional update, sets `email_verified_at`
+  once and marks sibling tokens used. `/verify-email` posts the token in a form, and its resend
+  action is rate limited and always returns the same message. Existing accounts are marked
+  verified once by `backfillEmailVerified` (`data_migrations` marker
+  `email_verified_backfill_v1`), so later sign-ups stay unverified.
 - **Google.** The callback refetches Google's keys once when an ID token names an unknown key
-  id (key rotation), caps new display names at 80 characters, and refuses to link an email that
-  already belongs to a different `google_sub`.
+  id (key rotation) and caps new display names at 80 characters. A verified account with the
+  same email is linked only when it has no `google_sub` yet, and a different `google_sub` is
+  refused. An unverified password account with the same email is taken over: the row keeps its
+  id, but the password becomes `google-oauth`, the role becomes the requested one, the name
+  comes from Google, pending verification and reset tokens are marked used, `session_version`
+  is bumped and the email is marked verified. New Google accounts are created with no usable
+  password and `email_verified_at` set.
 - **Page guards.** `/dashboard` requires `renter`; `/owner*` requires `owner`; `/admin` requires
   `admin`; `/account` and `/checkout/<ref>` require any signed-in user and scope data by user id.
 
@@ -341,7 +360,8 @@ replicas. The database constraint keeps correctness in that case.
 ```
 users              id, name, email (unique on lower(email)), password_hash, role, whatsapp_phone,
                    google_sub (unique when set, Google account id), session_version (default 0,
-                   bumped to revoke old cookies), created_at
+                   bumped to revoke old cookies), email_verified_at (set on confirmation or
+                   Google sign-in; null blocks password sign-in), created_at
 venues             id, owner_id → users, slug UNIQUE, name, tagline, description, type, city,
                    address, capacity, price_per_slot, amenities (JSON text), image, open_weekdays
                    (comma-separated weekday numbers, all seven by default),
@@ -365,12 +385,17 @@ payout_events      id, transfer_id, event, payout_id, outcome, created_at
 settings           key PK, value, updated_at (commission_bps holds the flat rate in basis points)
 payment_events     id, reference, type, duplicate, created_at (append-only delivery audit)
 idempotency_keys   key + user_id (PK), endpoint, request_hash, status, status_code, response
-notifications      id, user_id → users, kind: booking.requested|account.password_reset, dedupe_key,
-                   subject, body, action_url, status: pending|sent|failed, attempts, last_error,
-                   created_at, sent_at, read_at, UNIQUE(user_id, kind, dedupe_key)
+notifications      id, user_id → users, kind: booking.requested|account.password_reset|
+                   account.email_verification, dedupe_key, subject, body, action_url,
+                   status: pending|sent|failed, attempts, last_error, created_at, sent_at,
+                   read_at, UNIQUE(user_id, kind, dedupe_key)
 password_resets    id, user_id → users, token_hash UNIQUE (SHA-256 of the link token),
                    expires_at, used_at, created_at
-throttle_events    id, identifier (e.g. login:email:a@b.c, login:ip:…, reset:email:…), created_at
+email_verifications id, user_id → users, token_hash UNIQUE (SHA-256 of the link token),
+                   expires_at, used_at, created_at
+data_migrations    name PK, applied_at (one-time data fixes, e.g. email_verified_backfill_v1)
+throttle_events    id, identifier (e.g. login:email:a@b.c, login:ip:…, reset:email:…, verify:email:…),
+                   created_at
 venue_blocks       id, venue_id → venues, date, reason, created_at, UNIQUE(venue_id, date)
 reviews            id, venue_id, user_id, rating 1–5, comment, UNIQUE(venue_id, user_id)
 ```
@@ -440,7 +465,7 @@ cities and coordinates are real places.
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | for Razorpay | Create one checkout order per deposit group |
 | `RAZORPAY_WEBHOOK_SECRET` | for Razorpay webhooks | Verify `X-Razorpay-Signature` on `POST /api/payments/webhook` |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | for Stripe | Create one Checkout Session per deposit group; verify `Stripe-Signature` on `POST /api/payments/webhook` |
-| `APP_URL` | no | Public base URL for Stripe's return links and password reset links; defaults to the request host |
+| `APP_URL` | no | Public base URL for Stripe's return links, password reset links and email verification links; defaults to the request host |
 | `PAYOUT_PROVIDER` | no | `demo` (default, settles locally) or `razorpayx` (sends owner payout transfers) |
 | `RAZORPAYX_KEY_ID`, `RAZORPAYX_KEY_SECRET` | for RazorpayX payouts | Create one payout transfer per due payout in `npm run payouts` |
 | `RAZORPAYX_ACCOUNT_NUMBER` | for RazorpayX payouts | Platform payout account number that funds the transfers |
@@ -458,7 +483,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 271 tests over 67 suites with the Node test runner against an in-memory Postgres
+`npm test` runs 278 tests over 70 suites with the Node test runner against an in-memory Postgres
 fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
@@ -480,7 +505,11 @@ manual settlements ignored, processed marking paid once), account security (name
 limits, passwords kept untrimmed, sliding-window login throttling per email and address with
 window recovery and clearing, password change for password and Google-only accounts, session
 version bumps, reset tokens hashed and single-use with expiry, superseding links and rate limits,
-Google linking conflicts and key rotation refetch).
+email verification tokens hashed and single-use with expiry, resends rate limited and quiet about
+unknown or verified emails, verification links kept out of the inbox, Google takeover of an
+unverified account removing its password and cancelling pending links, new Google accounts
+verified, one-time backfill of existing accounts, Google linking conflicts and key rotation
+refetch).
 
 Not covered automatically: a live Redis server (the adapter is unit-tested with a stub and the
 in-memory client; point `REDIS_URL` at Redis for an integration run), the public Nominatim endpoint,

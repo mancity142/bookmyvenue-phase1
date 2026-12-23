@@ -1,4 +1,3 @@
-import { createHash, randomBytes } from "node:crypto";
 import type { Db } from "./db";
 import { sqlTimestamp } from "./expiry";
 import {
@@ -16,6 +15,7 @@ import {
 import { notifyPasswordReset } from "./notifications";
 import { hashPassword } from "./password";
 import { validateNewPassword, type Result } from "./rules";
+import { hashAccountToken, newAccountToken } from "./tokens";
 
 /**
  * Password reset by email link.
@@ -30,7 +30,7 @@ export const RESET_TOKEN_MINUTES = 30;
 const MAX_TOKEN_LENGTH = 200;
 
 export function hashResetToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
+  return hashAccountToken(token);
 }
 
 export type ResetRequestOutcome =
@@ -64,8 +64,7 @@ export async function requestPasswordReset(
     .get<{ id: number; name: string; email: string }>(email);
   if (!user) return { ok: true, queued: false };
 
-  const token = randomBytes(32).toString("base64url");
-  const tokenHash = hashResetToken(token);
+  const { token, hash: tokenHash } = newAccountToken();
   const expiresAt = sqlTimestamp(new Date(now.getTime() + RESET_TOKEN_MINUTES * 60_000));
   const baseUrl = input.baseUrl.replace(/\/+$/, "");
 

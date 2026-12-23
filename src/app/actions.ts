@@ -3,10 +3,15 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { changePassword } from "@/lib/account";
+import { changePassword, getAccountSecurity } from "@/lib/account";
 import { authenticate, createSession, destroySession, getCurrentUser, homeFor, revokeSessions } from "@/lib/auth";
 import { payDeposit } from "@/lib/checkout";
 import { getDb, WEEKDAYS } from "@/lib/db";
+import {
+  issueVerificationEmail,
+  requestEmailVerification,
+  verifyEmailWithToken,
+} from "@/lib/email-verification";
 import {
   checkThrottle,
   clearThrottle,
@@ -105,8 +110,13 @@ export async function registerAction(form: FormData) {
     throw error;
   }
 
-  await createSession(userId);
-  redirect(homeFor(role));
+  // New password accounts stay unverified until the emailed link is opened.
+  await issueVerificationEmail(
+    db,
+    { id: userId, name, email },
+    siteBaseUrl(await headers()),
+  );
+  redirect(`/verify-email?sent=1&email=${encodeURIComponent(email)}`);
 }
 
 export async function loginAction(form: FormData) {
@@ -128,6 +138,14 @@ export async function loginAction(form: FormData) {
   if (!user) {
     await recordThrottleEvent(db, entries.map((entry) => entry.key));
     fail(path, "Email or password is incorrect.");
+  }
+
+  const security = await getAccountSecurity(db, user.id);
+  if (!security?.emailVerified) {
+    fail(
+      path,
+      "Verify your email address before signing in. Open the link we sent, or request a new one on the verify page.",
+    );
   }
 
   await clearThrottle(db, [emailKey]);
@@ -192,6 +210,26 @@ export async function resetPasswordAction(form: FormData) {
   const result = await resetPasswordWithToken(await getDb(), token, newPassword);
   if (!result.ok) fail(path, result.message);
   redirect("/login?reset=1");
+}
+
+export async function verifyEmailAction(form: FormData) {
+  const result = await verifyEmailWithToken(await getDb(), text(form, "token"));
+  if (!result.ok) fail("/verify-email", result.message);
+  redirect("/login?verified=1");
+}
+
+export async function resendVerificationAction(form: FormData) {
+  const valid = validateAccountEmail(text(form, "email"));
+  if (!valid.ok) fail("/verify-email", valid.message);
+
+  const requestHeaders = await headers();
+  const result = await requestEmailVerification(await getDb(), {
+    email: valid.value,
+    baseUrl: siteBaseUrl(requestHeaders),
+    ip: clientIp(requestHeaders),
+  });
+  if (!result.ok) fail("/verify-email", result.message);
+  redirect(`/verify-email?resent=1&email=${encodeURIComponent(valid.value)}`);
 }
 
 export async function createBookingAction(form: FormData) {

@@ -22,6 +22,10 @@ export const LOGIN_IP_RULE: ThrottleRule = { limit: 20, windowMinutes: 15 };
 export const RESET_EMAIL_RULE: ThrottleRule = { limit: 3, windowMinutes: 15 };
 /** Reset requests allowed per client address in the window. */
 export const RESET_IP_RULE: ThrottleRule = { limit: 10, windowMinutes: 60 };
+/** Verification link requests allowed per email address in the window. */
+export const VERIFY_EMAIL_RULE: ThrottleRule = { limit: 3, windowMinutes: 15 };
+/** Verification link requests allowed per client address in the window. */
+export const VERIFY_IP_RULE: ThrottleRule = { limit: 10, windowMinutes: 60 };
 
 /** Events are kept this long so long windows still work; older rows are pruned. */
 const RETENTION_HOURS = 24;
@@ -40,6 +44,14 @@ export function resetEmailKey(email: string): string {
 
 export function resetIpKey(ip: string): string {
   return `reset:ip:${ip.trim()}`;
+}
+
+export function verifyEmailKey(email: string): string {
+  return `verify:email:${email.trim().toLowerCase()}`;
+}
+
+export function verifyIpKey(ip: string): string {
+  return `verify:ip:${ip.trim()}`;
 }
 
 /** First address in x-forwarded-for (set by Vercel and most proxies), else x-real-ip. */
@@ -112,8 +124,9 @@ export async function clearThrottle(db: Db, keys: string[]): Promise<void> {
   }
 }
 
-export function throttleMessage(action: "sign-in" | "reset", minutes: number): string {
+export function throttleMessage(action: "sign-in" | "reset" | "verify", minutes: number): string {
   const unit = minutes === 1 ? "minute" : "minutes";
   if (action === "reset") return `Too many reset requests. Try again in ${minutes} ${unit}.`;
+  if (action === "verify") return `Too many verification requests. Try again in ${minutes} ${unit}.`;
   return `Too many sign-in attempts. Try again in ${minutes} ${unit}.`;
 }
