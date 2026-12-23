@@ -58,6 +58,7 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
   );
   const error = one(query.error);
   const reviewed = one(query.reviewed);
+  const stars = venue.rating ? Math.max(0, Math.min(5, Math.round(venue.rating))) : 0;
   const mapPoint =
     venue.latitude !== null && venue.longitude !== null
       ? { latitude: venue.latitude, longitude: venue.longitude }
@@ -132,6 +133,38 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
             <h2 style={{ fontSize: "1.5rem" }}>About this space</h2>
             <p style={{ whiteSpace: "pre-line", color: "#41453f" }}>{venue.description}</p>
           </section>
+
+          {(venue.highlights.length > 0 || isOwner) && (
+            <section>
+              <h2 style={{ fontSize: "1.5rem" }}>Inside the venue</h2>
+              {venue.highlights.length > 0 ? (
+                <>
+                  <p className="small muted" style={{ marginTop: "-0.4rem" }}>
+                    What the host has set up for your event.
+                  </p>
+                  <ul className="highlights">
+                    {venue.highlights.map((item) => (
+                      <li key={item} className="highlight">
+                        <span className="highlight__icon" aria-hidden="true">
+                          ✓
+                        </span>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <div className="notice">
+                  You have not listed the features inside yet. Add chairs, Wi-Fi, power backup
+                  and more so guests can picture the space.{" "}
+                  <Link href={`/owner/venues/${venue.id}/edit`} style={{ textDecoration: "underline" }}>
+                    Edit your listing
+                  </Link>
+                  .
+                </div>
+              )}
+            </section>
+          )}
 
           {mapPoint && (
             <section>
@@ -223,6 +256,21 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
               </h2>
               <span className="small muted">{venue.review_count} total</span>
             </div>
+
+            {venue.rating !== null && reviews.length > 0 && (
+              <div className="review-summary">
+                <span className="review-summary__value">{venue.rating.toFixed(1)}</span>
+                <div>
+                  <div className="review-summary__stars" aria-hidden="true">
+                    {"★".repeat(stars)}
+                    {"☆".repeat(5 - stars)}
+                  </div>
+                  <div className="small muted">
+                    Based on {venue.review_count} guest review{venue.review_count === 1 ? "" : "s"}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {reviews.length === 0 ? (
               <p className="muted small">No reviews yet. Be the first to book and share your experience.</p>

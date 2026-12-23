@@ -16,6 +16,8 @@ export type Venue = {
   capacity: number;
   price: number;
   amenities: string[];
+  /** Owner-listed features inside the venue, shown on the venue page. */
+  highlights: string[];
   image: string;
   latitude: number | null;
   longitude: number | null;
@@ -29,19 +31,25 @@ export type Venue = {
   latest_review_author: string | null;
 };
 
-type VenueRow = Omit<Venue, "amenities" | "open_weekdays"> & {
+type VenueRow = Omit<Venue, "amenities" | "highlights" | "open_weekdays"> & {
   amenities: string;
+  highlights: string;
   open_weekdays: string;
 };
 
-function toVenue(row: VenueRow): Venue {
-  let amenities: string[] = [];
+/** Parses a JSON text list column; bad or missing data reads as an empty list. */
+function parseJsonList(value: string | null | undefined): string[] {
   try {
-    const parsed = JSON.parse(row.amenities);
-    if (Array.isArray(parsed)) amenities = parsed.map(String);
+    const parsed = JSON.parse(value ?? "[]");
+    return Array.isArray(parsed) ? parsed.map(String) : [];
   } catch {
-    amenities = [];
+    return [];
   }
+}
+
+function toVenue(row: VenueRow): Venue {
+  const amenities = parseJsonList(row.amenities);
+  const highlights = parseJsonList(row.highlights);
 
   const weekdays = new Set<number>();
   for (const part of (row.open_weekdays ?? "").split(",")) {
@@ -63,6 +71,7 @@ function toVenue(row: VenueRow): Venue {
     latest_review: latestReview,
     latest_review_author: latestReview ? latestReviewAuthor : null,
     amenities,
+    highlights,
     open_weekdays,
   };
 }

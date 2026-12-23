@@ -66,6 +66,7 @@ function venue(overrides: Partial<Venue> = {}): Venue {
     capacity: 100,
     price: 42000,
     amenities: ["Free parking", "Air conditioning"],
+    highlights: [],
     image: "/venues/banquet-hall.jpg",
     latitude: null,
     longitude: null,

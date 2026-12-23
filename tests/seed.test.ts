@@ -41,6 +41,13 @@ test("a database opens empty and only the demo flag fills it", async () => {
       .prepare("SELECT COUNT(*) AS n FROM notifications")
       .get<{ n: number }>();
     assert.ok((notifications?.n ?? 0) > 0, "pending request queues an owner notification");
+    const features = await demo
+      .prepare("SELECT highlights FROM venues WHERE slug = 'the-amber-banquet'")
+      .get<{ highlights: string }>();
+    assert.ok(
+      JSON.parse(features?.highlights ?? "[]").length > 0,
+      "demo venues list the features inside the venue",
+    );
   } finally {
     await demo.close();
   }
