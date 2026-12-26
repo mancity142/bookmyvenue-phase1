@@ -22,6 +22,10 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
   device from **Account settings**
 - Browse every approved venue with photos, capacity, per-slot price and amenities
 - Describe what you need in plain English ("wedding hall in Bangalore for 300 guests under ₹5 lakhs") and get ranked matches
+- See **Guests also liked** on every venue page: other approved spaces ranked by city, type, price
+  range, capacity, amenities and the features inside the venue
+- Guests with a pending or confirmed booking get a **Recommended for you** row on the guest
+  dashboard, based on the spaces they have asked for
 - Filter by city, space type, minimum and maximum guests, maximum price, amenity and sort
   order
 - See each venue's rating, review count and newest guest review excerpt on its card; open the
@@ -197,7 +201,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 281 tests in 70 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 291 tests in 73 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -220,6 +224,13 @@ so there is one implementation to keep honest:
 - Plain-English search: city, guests, budget and occasion parsing; a maximum guest count is a
   hard filter in the listing query and the smart search; venue reads return the newest review
   comment and author (null when there are no reviews) for the card excerpts
+- Recommendations: similarity scores city, type, price band, capacity, amenities and the features
+  inside the venue with fixed weights, so identical listings score 1 and one missing signal drops
+  the score; highlights match by shared words, not exact lines; "Guests also liked" ranks the
+  closest approved venues, skips the venue itself and pending listings, and breaks ties by rating,
+  review count then id; guest picks average similarity across pending and confirmed requests,
+  ignore cancelled, declined and expired ones, leave out booked venues, stay separate per guest
+  and come back in the same order every time; the demo seed feeds both rows
 - Google sign-in: the redirect carries the callback and state, the state cookie round-trips, the
   ID token signature and claims (issuer, audience, expiry, verified email) are checked, a new
   Google account gets no usable password and is already verified, a matching verified email
@@ -308,7 +319,9 @@ src/
     ├── notifications.ts        # owner notification outbox + delivery transports
     ├── checkout.ts             # deposit checkout sessions and demo settlement
     ├── payouts.ts              # owner payout ledger, manual settlement and sweep
-    ├── ledger.ts               # admin payment and payout ledger with commission split
+        ├── ledger.ts                # admin payment and payout ledger with commission split
+    ├── recommend.ts             # similar-venue scores and guest recommendations (no model)
+
     ├── settings.ts             # platform settings (flat commission percentage)
     ├── password.ts             # scrypt hashing
     └── format.ts               # INR / date / slot formatting

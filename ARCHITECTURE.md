@@ -352,6 +352,29 @@ The parser is deterministic TypeScript with no external AI calls, no embedding k
 dependency, so it runs the same against Neon and the embedded PGlite test database. The app keeps
 its Next.js + Postgres stack: there is no second Python service, MySQL database or mobile client.
 
+### Similar venues and guest recommendations
+
+`src/lib/recommend.ts` powers two rows with no model call, no key and no new dependency. The same
+inputs always give the same ranking, which is what the tests pin down.
+
+- **Similarity.** `venueSimilarity(a, b)` scores six signals from 0 to 1 and adds them with fixed
+  weights: city (0.25), type (0.20), price band (0.15), capacity (0.15), amenities (0.15) and
+  the features inside the venue (0.10). Price and capacity give full marks for equal values and
+  fall to zero when one is half the other (or less). Amenities use the Jaccard overlap of the
+  amenity lists. Highlights are tokenised into words (short words, numbers and filler removed)
+  and compared as a share of the shorter list, so "Round tables for 300 guests" matches
+  "Chairs and round tables". The result is rounded to three decimals; an identical listing scores
+  1.000.
+- **Guests also liked.** `similarVenues` loads the approved listings and `rankSimilarVenues`
+  leaves out the venue itself, pending or rejected listings and anything that shares no signal,
+  then orders by similarity, rating (only when the venue has reviews), review count and id. The
+  top three appear on the venue page as `VenueCard`s.
+- **Recommended for you.** `recommendedForGuest` takes the venues of the guest's pending and
+  confirmed requests (cancelled, declined and expired requests do not count), weights each by
+  its number of request rows, and averages the similarity of every other approved venue to
+  them. Venues the guest already asked for are left out; ties use the same order as above. The
+  guest dashboard shows the top three when the list is not empty.
+
 ---
 
 ## 5. Redis keys
@@ -497,7 +520,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 281 tests over 70 suites with the Node test runner against an in-memory Postgres
+`npm test` runs 291 tests over 73 suites with the Node test runner against an in-memory Postgres
 fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters

@@ -2,10 +2,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { createBookingAction, reviewAction } from "@/app/actions";
+import VenueCard from "@/components/VenueCard";
 import { getCurrentUser } from "@/lib/auth";
 import { SLOTS, WEEKDAYS } from "@/lib/db";
 import { formatDate, formatPrice, formatShortDate, initials, slotTime } from "@/lib/format";
 import { getBookedSlots, getReviews, getVenueBlocks, getVenueBySlug } from "@/lib/queries";
+import { similarVenues } from "@/lib/recommend";
 import { FULL_DAY_SLOT, canViewVenue, dateWeekday } from "@/lib/rules";
 import { osmEmbedUrl, osmLink } from "@/lib/geo";
 
@@ -52,6 +54,7 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
   const taken = new Set(booked.map((row) => `${row.date}|${row.slot}`));
   const blockedDates = new Set((await getVenueBlocks(venue.id, today)).map((block) => block.date));
   const reviews = await getReviews(venue.id);
+  const similar = await similarVenues(venue);
   const days = nextDays(7).filter((day) => venue.open_weekdays.includes(dateWeekday(day)));
   const closedDays = WEEKDAYS.filter((day) => !venue.open_weekdays.includes(day.id)).map(
     (day) => day.label,
@@ -336,6 +339,20 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
               </p>
             )}
           </section>
+
+          {similar.length > 0 && (
+            <section>
+              <h2 style={{ fontSize: "1.5rem" }}>Guests also liked</h2>
+              <p className="small muted" style={{ marginTop: "-0.4rem" }}>
+                Other spaces with a similar city, type, price range, capacity and facilities.
+              </p>
+              <div className="grid grid--venues">
+                {similar.map((item) => (
+                  <VenueCard key={item.id} venue={item} />
+                ))}
+              </div>
+            </section>
+          )}
         </div>
 
         <aside className="booking-panel">
