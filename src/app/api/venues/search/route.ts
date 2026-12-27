@@ -10,8 +10,10 @@ export const dynamic = "force-dynamic";
  * venue type, occasion and amenities ("wedding hall in Bangalore for 300
  * guests under ₹5 lakhs"). Explicit query parameters override what was parsed
  * from `q`. `capacity` is the minimum guest count and `maxCapacity` the maximum.
- * Results carry `match_score` and the latest review excerpt, and are ranked by
- * relevance unless a `sort` is given.
+ * `vibe` (garden, rooftop, cosy, elegant, industrial, minimal, vibrant, romantic)
+ * filters to listings with that vibe. Results carry `match_score` (which includes
+ * semantic similarity to the description and reviews) and the latest review
+ * excerpt, and are ranked by relevance unless a `sort` is given.
  */
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
@@ -28,6 +30,7 @@ export async function GET(request: Request) {
     maxCapacity: Number(value("maxCapacity")) || 0,
     maxPrice: Number(value("price")) || 0,
     amenity: value("amenity"),
+    vibe: value("vibe"),
     sort: value("sort"),
   });
 

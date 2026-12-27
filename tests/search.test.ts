@@ -76,6 +76,7 @@ function venue(overrides: Partial<Venue> = {}): Venue {
     review_count: 0,
     latest_review: null,
     latest_review_author: null,
+    review_text: "",
     ...overrides,
   };
 }

@@ -16,6 +16,7 @@ import {
   groupBookings,
 } from "@/lib/queries";
 import { BLOCKED_DATE_MESSAGE, createBookingGroup, isDateBlocked, validateSlotBooking } from "@/lib/rules";
+import { noteContactProblem } from "@/lib/trust";
 import { availabilityKey, slotLocker } from "@/lib/slots";
 
 export const dynamic = "force-dynamic";
@@ -92,6 +93,8 @@ export async function POST(request: Request) {
   const slots = Array.isArray(payload.slots) ? payload.slots : [];
   const guests = Number(payload.guests);
   const note = typeof payload.note === "string" ? payload.note : "";
+  const noteProblem = noteContactProblem(note);
+  if (noteProblem) return errorJson(noteProblem, 422);
 
   const hash = requestHash({ venueSlug, date, slots, guests, note });
   const db = await getDb();

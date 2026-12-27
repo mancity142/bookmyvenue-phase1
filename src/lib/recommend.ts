@@ -13,6 +13,9 @@ import { listVenues, type Venue } from "./queries";
  * "Recommended for you" averages that similarity across the venues a guest has
  * asked for (pending and confirmed requests). A multi-slot request counts more
  * than a single-slot one, so a venue the guest booked heavily weighs more.
+ * When other guests with the same taste have live bookings, their picks add a
+ * collaborative signal: 75% content score and 25% "guests like you booked
+ * this" (only when such evidence exists).
  *
  * There are no model calls, no embedding keys and no new dependencies: the
  * same inputs always give the same ranking.
@@ -22,6 +25,9 @@ export type SimilarVenue = Venue & { similarity: number };
 
 export const SIMILAR_LIMIT = 3;
 export const RECOMMEND_LIMIT = 3;
+
+/** Share of the blended guest score that comes from other guests' bookings. */
+export const COLLABORATIVE_WEIGHT = 0.25;
 
 /** Weights add up to 1, so a venue identical on every signal scores 1.000. */
 const WEIGHTS = {
@@ -191,6 +197,46 @@ export async function recommendedForGuest(
   const bookedIds = new Set(booked.map((entry) => entry.venue.id));
   const totalWeight = booked.reduce((sum, entry) => sum + entry.weight, 0);
 
+  // Collaborative signal: other guests who share at least one booked venue
+  // with this guest. A guest with more shared taste counts more.
+  const otherRows = await db
+    .prepare(
+      `SELECT b.renter_id AS renter_id, b.venue_id AS venue_id, COUNT(*) AS weight
+       FROM bookings b JOIN venues v ON v.id = b.venue_id
+       WHERE b.renter_id <> ? AND b.status IN ('pending', 'confirmed') AND v.status = 'approved'
+       GROUP BY b.renter_id, b.venue_id`,
+    )
+    .all<{ renter_id: number; venue_id: number; weight: number }>(guestId);
+
+  const otherGuests = new Map<number, { weight: number; venues: Map<number, number> }>();
+  for (const row of otherRows) {
+    const renterId = Number(row.renter_id);
+    const venueId = Number(row.venue_id);
+    const weight = Math.max(1, Number(row.weight) || 1);
+    const entry = otherGuests.get(renterId) ?? { weight: 0, venues: new Map<number, number>() };
+    entry.weight += weight;
+    entry.venues.set(venueId, (entry.venues.get(venueId) ?? 0) + weight);
+    otherGuests.set(renterId, entry);
+  }
+
+  const peers: { overlap: number; share: Map<number, number> }[] = [];
+  for (const entry of otherGuests.values()) {
+    let shared = 0;
+    for (const venueId of entry.venues.keys()) if (bookedIds.has(venueId)) shared += 1;
+    if (shared === 0 || entry.weight === 0) continue;
+    const overlap = shared / bookedIds.size;
+    const share = new Map<number, number>();
+    for (const [venueId, weight] of entry.venues) share.set(venueId, weight / entry.weight);
+    peers.push({ overlap, share });
+  }
+
+  const collaborative = new Map<number, number>();
+  for (const peer of peers) {
+    for (const [venueId, share] of peer.share) {
+      collaborative.set(venueId, (collaborative.get(venueId) ?? 0) + peer.overlap * share);
+    }
+  }
+
   return candidates
     .filter((venue) => !bookedIds.has(venue.id))
     .map((venue) => {
@@ -198,7 +244,15 @@ export async function recommendedForGuest(
         (sum, entry) => sum + entry.weight * venueSimilarity(venue, entry.venue),
         0,
       );
-      return { ...venue, similarity: Math.round((weighted / totalWeight) * 1000) / 1000 };
+      const content = Math.round((weighted / totalWeight) * 1000) / 1000;
+      const collab = Math.min(1, Math.round((collaborative.get(venue.id) ?? 0) * 1000) / 1000);
+      const similarity =
+        collab > 0
+          ? Math.round(
+              (content * (1 - COLLABORATIVE_WEIGHT) + collab * COLLABORATIVE_WEIGHT) * 1000,
+            ) / 1000
+          : content;
+      return { ...venue, similarity };
     })
     .filter((venue) => venue.similarity > 0)
     .sort(bySimilarityThenRating)

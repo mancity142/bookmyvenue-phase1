@@ -69,6 +69,15 @@ export default async function HomePage() {
             Search venues
           </button>
         </form>
+        <div className="wrap">
+          <p className="small muted" style={{ margin: "0.9rem 0 0" }}>
+            Not sure where to start?{" "}
+            <Link href="/assistant" style={{ textDecoration: "underline" }}>
+              Ask the event assistant
+            </Link>{" "}
+            for a shortlist with free slots.
+          </p>
+        </div>
       </div>
 
       <section className="section">

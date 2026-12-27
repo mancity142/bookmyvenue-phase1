@@ -16,6 +16,7 @@ export default async function SiteHeader() {
 
         <nav className="nav">
           <Link href="/venues">Browse venues</Link>
+          <Link href="/assistant">Event assistant</Link>
           <Link href="/#how-it-works">How it works</Link>
           {user?.role === "owner" && <Link href="/owner">Owner studio</Link>}
           {user?.role === "renter" && <Link href="/dashboard">My bookings</Link>}

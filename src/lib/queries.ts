@@ -29,6 +29,8 @@ export type Venue = {
   /** Comment and author of the newest review, for excerpt cards. */
   latest_review: string | null;
   latest_review_author: string | null;
+  /** All review text joined together, used by semantic search. */
+  review_text: string;
 };
 
 type VenueRow = Omit<Venue, "amenities" | "highlights" | "open_weekdays"> & {
@@ -70,6 +72,7 @@ function toVenue(row: VenueRow): Venue {
     review_count: Number(row.review_count) || 0,
     latest_review: latestReview,
     latest_review_author: latestReview ? latestReviewAuthor : null,
+    review_text: row.review_text ?? "",
     amenities,
     highlights,
     open_weekdays,
@@ -83,7 +86,9 @@ const VENUE_SELECT = `
     (SELECT r.comment FROM reviews r WHERE r.venue_id = v.id ORDER BY r.id DESC LIMIT 1)
       AS latest_review,
     (SELECT ru.name FROM reviews r JOIN users ru ON ru.id = r.user_id
-      WHERE r.venue_id = v.id ORDER BY r.id DESC LIMIT 1) AS latest_review_author
+      WHERE r.venue_id = v.id ORDER BY r.id DESC LIMIT 1) AS latest_review_author,
+    COALESCE((SELECT STRING_AGG(r.comment, ' ') FROM reviews r WHERE r.venue_id = v.id), '')
+      AS review_text
   FROM venues v
   JOIN users u ON u.id = v.owner_id
 `;
@@ -192,6 +197,8 @@ export type Booking = {
   renter_email?: string;
   /** Rows created by one request share this id; legacy rows have their own. */
   group_id: string;
+  /** Guest who made the request (present on rows read for the owner side). */
+  renter_id?: number;
   /** 25% deposit record, if one was opened when the booking was confirmed. */
   payment_status: "unpaid" | "authorised" | "paid" | "refunded";
   deposit: number | null;
@@ -217,6 +224,7 @@ export type BookingGroup = {
   venue_slug: string;
   venue_image: string;
   venue_city: string;
+  renter_id?: number;
   renter_name?: string;
   renter_email?: string;
   bookings: Booking[];
@@ -274,6 +282,7 @@ export function groupBookings(bookings: Booking[]): BookingGroup[] {
       venue_slug: first.venue_slug,
       venue_image: first.venue_image,
       venue_city: first.venue_city,
+      renter_id: first.renter_id,
       renter_name: first.renter_name,
       renter_email: first.renter_email,
       bookings: ordered,
@@ -327,8 +336,12 @@ export async function getOwnerBookings(ownerId: number, database?: Db): Promise<
     .all<Booking>(ownerId);
 }
 
-export async function getBookedSlots(venueId: number, fromDate: string): Promise<{ date: string; slot: string }[]> {
-  return (await getDb())
+export async function getBookedSlots(
+  venueId: number,
+  fromDate: string,
+  database?: Db,
+): Promise<{ date: string; slot: string }[]> {
+  return (await (database ?? getDb()))
     .prepare(
       `SELECT date, slot FROM bookings
        WHERE venue_id = ? AND date >= ? AND status IN ('pending', 'confirmed')`,
@@ -384,6 +397,7 @@ export type PendingVenue = {
   name: string;
   type: string;
   city: string;
+  description: string;
   capacity: number;
   price: number;
   image: string;
@@ -395,7 +409,7 @@ export type PendingVenue = {
 export async function getPendingVenues(): Promise<PendingVenue[]> {
   return (await getDb())
     .prepare(
-      `SELECT v.id, v.slug, v.name, v.type, v.city, v.capacity,
+      `SELECT v.id, v.slug, v.name, v.type, v.city, v.description, v.capacity,
               v.price_per_slot AS price, v.image, v.created_at,
               u.name AS owner_name, u.email AS owner_email
        FROM venues v JOIN users u ON u.id = v.owner_id

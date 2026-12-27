@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { AMENITIES, SLOTS, VENUE_TYPES } from "./db";
 import { expireStaleHolds, holdExpiresAt, holdWindowHours } from "./expiry";
 import { notifyBookingRequest } from "./notifications";
+import { noteContactProblem } from "./trust";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "./password";
 import { openDepositOnConfirmation, refundPayment } from "./payments";
 import { slotLockKeys, type SlotLock, type SlotLocker } from "./slots";
@@ -222,6 +223,9 @@ export async function createBookingRequest(
   // A stale hold must not block the slot this request is asking for.
   await expireStaleHolds(db);
 
+  const noteProblem = noteContactProblem(booking.note);
+  if (noteProblem) return invalid(noteProblem);
+
   if (await isVenueClosedOn(db, booking.venueId, booking.date)) {
     return invalid(CLOSED_DAY_MESSAGE);
   }
@@ -340,6 +344,9 @@ export async function createBookingGroup(
 
   // Free holds that ran out before deciding whether these slots are still taken.
   await expireStaleHolds(db);
+
+  const noteProblem = noteContactProblem(input.note);
+  if (noteProblem) return invalid(noteProblem);
 
   if (await isVenueClosedOn(db, input.venueId, input.date)) {
     return invalid(CLOSED_DAY_MESSAGE);

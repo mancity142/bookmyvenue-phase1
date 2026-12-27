@@ -8,6 +8,8 @@ import { SLOTS, WEEKDAYS } from "@/lib/db";
 import { formatDate, formatPrice, formatShortDate, initials, slotTime } from "@/lib/format";
 import { getBookedSlots, getReviews, getVenueBlocks, getVenueBySlug } from "@/lib/queries";
 import { similarVenues } from "@/lib/recommend";
+import { vibeTags } from "@/lib/semantic";
+import { reviewAspects } from "@/lib/sentiment";
 import { FULL_DAY_SLOT, canViewVenue, dateWeekday } from "@/lib/rules";
 import { osmEmbedUrl, osmLink } from "@/lib/geo";
 
@@ -54,6 +56,8 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
   const taken = new Set(booked.map((row) => `${row.date}|${row.slot}`));
   const blockedDates = new Set((await getVenueBlocks(venue.id, today)).map((block) => block.date));
   const reviews = await getReviews(venue.id);
+  const aspects = reviewAspects(reviews);
+  const vibes = vibeTags(venue);
   const similar = await similarVenues(venue);
   const days = nextDays(7).filter((day) => venue.open_weekdays.includes(dateWeekday(day)));
   const closedDays = WEEKDAYS.filter((day) => !venue.open_weekdays.includes(day.id)).map(
@@ -136,6 +140,22 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
             <h2 style={{ fontSize: "1.5rem" }}>About this space</h2>
             <p style={{ whiteSpace: "pre-line", color: "#41453f" }}>{venue.description}</p>
           </section>
+
+          {vibes.length > 0 && (
+            <section>
+              <h2 style={{ fontSize: "1.5rem" }}>The vibe</h2>
+              <p className="small muted" style={{ marginTop: "-0.4rem" }}>
+                Matched from the listing, its features and guest reviews.
+              </p>
+              <div className="chips">
+                {vibes.map((vibe) => (
+                  <span key={vibe.id} className="chip">
+                    {vibe.label}
+                  </span>
+                ))}
+              </div>
+            </section>
+          )}
 
           {(venue.highlights.length > 0 || isOwner) && (
             <section>
@@ -259,6 +279,17 @@ export default async function VenueDetailPage({ params, searchParams }: Props) {
               </h2>
               <span className="small muted">{venue.review_count} total</span>
             </div>
+
+            {aspects.length > 0 && (
+              <div className="chips" style={{ marginBottom: "1rem" }}>
+                {aspects.map((aspect) => (
+                  <span key={aspect.aspect} className="chip">
+                    {aspect.label}: {aspect.score.toFixed(1)}/5 · {aspect.mentions} mention
+                    {aspect.mentions === 1 ? "" : "s"}
+                  </span>
+                ))}
+              </div>
+            )}
 
             {venue.rating !== null && reviews.length > 0 && (
               <div className="review-summary">

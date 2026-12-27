@@ -6,6 +6,7 @@ import {
   unblockVenueDateAction,
   updateVenueAction,
 } from "@/app/actions";
+import PhotoQualityMeter from "@/components/PhotoQualityMeter";
 import { requireUser } from "@/lib/auth";
 import { AMENITIES, VENUE_TYPES, WEEKDAYS } from "@/lib/db";
 import { formatDate } from "@/lib/format";
@@ -190,11 +191,10 @@ export default async function EditVenuePage({ params, searchParams }: Props) {
             </small>
           </div>
 
-          <label className="field">
-            <span>New cover photo (optional, JPG / PNG / WebP, up to 4 MB)</span>
-            <input name="photo" type="file" accept="image/jpeg,image/png,image/webp" />
-            <small className="muted">Leave this empty to keep the current cover photo.</small>
-          </label>
+          <PhotoQualityMeter
+            label="New cover photo (optional, JPG / PNG / WebP, up to 4 MB)"
+            hint="Leave this empty to keep the current cover photo. Pick a new file to see its quality score."
+          />
 
           <div className="row" style={{ justifyContent: "flex-end" }}>
             <Link href="/owner" className="button button--ghost">
