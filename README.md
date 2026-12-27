@@ -5,8 +5,12 @@ community halls and lawns that sit empty for most of the week.
 
 This repository started as the Phase 1 MVP and now carries the booking-platform core: accounts,
 listings, multi-slot availability, an owner-side booking flow, a JSON booking API with idempotency,
-Redis-backed slot locking, deposits, object storage and keyless maps. It runs with one command and
-no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data model.
+Redis-backed slot locking, deposits, object storage and keyless maps. It also carries deterministic
+intelligence features that need no model or API key: semantic search over listing text and
+reviews, vibe filters, an event assistant, similar-venue and guest recommendations, dynamic
+pricing guidance, listing drafts from a rough note, cover photo scoring, review aspect scores and
+trust checks. It runs with one command and no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md)
+for the design and data model.
 
 > Phase 1 rule from the project brief: anyone can contribute in any stack — if it is good, we
 > merge it. See [Contributing](#contributing) for the branch + PR workflow.
@@ -21,7 +25,14 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 - Reset a forgotten password by email link; change or add a password and sign out on every
   device from **Account settings**
 - Browse every approved venue with photos, capacity, per-slot price and amenities
-- Describe what you need in plain English ("wedding hall in Bangalore for 300 guests under ₹5 lakhs") and get ranked matches
+- Describe what you need in plain English ("wedding hall in Bangalore for 300 guests under ₹5 lakhs") and get ranked matches; semantic matching reads the description, amenities, features and guest reviews too
+- Pick a **Vibe** (garden, rooftop, cosy, elegant, industrial, minimal, vibrant, romantic) to filter and rank spaces by the feel they give
+- Ask the **Event assistant** at `/assistant`: it asks for missing details, shortlists matching spaces and checks live availability for a date, showing the free slots
+- See **Guests also liked** on every venue page: other approved spaces ranked by city, type, price
+  range, capacity, amenities and the features inside the venue
+- Guests with a pending or confirmed booking get a **Recommended for you** row on the guest
+  dashboard, based on the spaces they have asked for and what guests with similar taste booked
+- Read **aspect scores** on the venue page (Catering, Acoustics, Staff, Cleanliness, Parking, Value, Ambience, Access) extracted from the guest reviews
 - Filter by city, space type, minimum and maximum guests, maximum price, amenity and sort
   order
 - See each venue's rating, review count and newest guest review excerpt on its card; open the
@@ -40,8 +51,12 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 **For venue owners**
 
 - Publish a listing with photos, description, capacity, price and amenities
+- **Draft a listing from a rough note**: paste a few lines and the add-venue form fills in type, city, capacity, price, amenities, features, tagline and a description to check and edit
 - List the features inside the venue (chairs, Wi-Fi, power backup and more) so guests can picture
   the space; they appear in the **Inside the venue** section of the venue page
+- **Cover photo score** in the add and edit forms: sharpness, lighting, contrast, resolution and composition, with simple advice
+- **Smart pricing** in the owner studio: suggested rates for the next open days from weekday, season, lead time, local demand and auspicious wedding dates (guidance only; bookings still use the listed price)
+- **Risk note** on pending requests: a 0–100 cancellation/no-show score from lead time, account age, guest history, deposit state and booking value, with plain reasons
 - Edit a listing after publishing, set which weekdays it is open and block whole dates on the
   calendar
 - Every new listing enters a moderation queue before it appears in search
@@ -54,6 +69,7 @@ no API keys. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and data mode
 **For moderators**
 
 - Review the listing queue and approve or reject submissions
+- See **possible duplicate listings** (same name, near name in the same city, very similar description) and **contact details in a description** before approving
 - Platform stats: live venues, pending listings, owner/guest counts, bookings, confirmed GMV
 - Recent booking activity across the marketplace
 
@@ -85,7 +101,7 @@ server — the UI never decides permissions, and neither entry point can drift f
 | Method | Route | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/api/venues` | public | Filters (`capacity` min guests, `maxCapacity` max guests) plus `near=lat,lng` for distance sorting; includes the newest review excerpt |
-| GET | `/api/venues/search?q=` | public | Plain-English venue search with parsed intent, `maxCapacity` max-guests filter, `match_score` and the newest review excerpt |
+| GET | `/api/venues/search?q=` | public | Plain-English venue search with parsed intent, semantic match over listing text and reviews, `vibe` filter, `maxCapacity` max-guests filter, `match_score` and the newest review excerpt |
 | GET | `/api/venues/[slug]/availability?date=` | public | Slot states, `closed` and `blocked` flags and per-slot price for one day |
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for received ones |
 | POST | `/api/bookings` | session (guest) | Multi-slot request, requires `Idempotency-Key`; `slots: ["full-day"]` holds all three slots |
@@ -197,7 +213,7 @@ has something in it. These accounts do not exist in production.
 
 ## Tests
 
-`npm test` runs 281 tests in 70 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 317 tests in 81 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -220,6 +236,38 @@ so there is one implementation to keep honest:
 - Plain-English search: city, guests, budget and occasion parsing; a maximum guest count is a
   hard filter in the listing query and the smart search; venue reads return the newest review
   comment and author (null when there are no reviews) for the card excerpts
+- Recommendations: similarity scores city, type, price band, capacity, amenities and the features
+  inside the venue with fixed weights, so identical listings score 1 and one missing signal drops
+  the score; highlights match by shared words, not exact lines; "Guests also liked" ranks the
+  closest approved venues, skips the venue itself and pending listings, and breaks ties by rating,
+  review count then id; guest picks average similarity across pending and confirmed requests,
+  ignore cancelled, declined and expired ones, leave out booked venues, stay separate per guest
+  and come back in the same order every time; other guests with shared bookings add a 25%
+  collaborative lift only when that evidence exists; the demo seed feeds both rows
+- Semantic search and vibes: text embeds deterministically into a 64-dimension hashed vector with
+  related-word concepts, cosine similarity ranks related listings and guest reviews higher, a
+  review can lift a venue, and a chosen vibe filters to listings with matching cues (and ranks by
+  semantic match); the search API and `/venues` carry the vibe
+- Event assistant: asks for guests and a city/budget/plan when the request is vague, ranks
+  matching venues with the budget and guest filter, checks live availability for a date (closed
+  weekday, owner block, taken slots), returns only venues with a free slot, lists the free slots
+  and reasons, turns a past or malformed date into a question, and reports no free venue clearly
+- Dynamic pricing: weekday, season, lead-time, demand and auspicious-date factors, +30% and
+  -25% clamps, ₹500 rounding, deterministic repeats, demand counted from live bookings around
+  the date, and a forecast of the next open days
+- Listing drafts: rough notes fill type, city, capacity, price (₹, k, per slot), amenities,
+  features, name, tagline and a description that meets the listing minimum; empty and short notes
+  still give usable defaults
+- Review aspects: positive and negative clauses score aspects from 1 to 5 with mention counts,
+  negation flips a word, neutral mentions score 3, reviews without aspects and empty text return
+  no aspects
+- Trust: phone, email and link detection ignores prices and dates; a booking note with contact
+  details is refused and holds nothing; cancellation risk scores lead time, account age, history,
+  deposit and value with low/medium/high bands and reasons, including a real booking with the
+  guest's history; duplicate names, near names in one city and near-identical descriptions are
+  flagged, and database duplicate lookup works
+- Cover photo score: a flat small photo scores low with advice, a sharp high-contrast photo scores
+  high, resolution fills at 1.5 MP and the same pixels always give the same score
 - Google sign-in: the redirect carries the callback and state, the state cookie round-trips, the
   ID token signature and claims (issuer, audience, expiry, verified email) are checked, a new
   Google account gets no usable password and is already verified, a matching verified email
@@ -290,7 +338,7 @@ src/
 │   ├── admin/                  # moderation, commission settings, payment/payout ledger
 │   ├── api/                    # JSON API: venues, availability, bookings, payments
 │   ├── layout.tsx globals.css  # shell and design system
-├── components/                 # header, footer, venue card, status badge
+├── components/                 # header, footer, venue card, status badge, photo quality meter
 └── lib/
     ├── db.ts                   # Postgres schema on start, seed and connection pool
     ├── queries.ts              # read model (venues, bookings, reviews, stats)
@@ -308,7 +356,15 @@ src/
     ├── notifications.ts        # owner notification outbox + delivery transports
     ├── checkout.ts             # deposit checkout sessions and demo settlement
     ├── payouts.ts              # owner payout ledger, manual settlement and sweep
-    ├── ledger.ts               # admin payment and payout ledger with commission split
+        ├── ledger.ts                # admin payment and payout ledger with commission split
+    ├── recommend.ts             # similar-venue scores and guest recommendations
+    ├── semantic.ts              # local text embeddings, concept matching and vibes
+    ├── concierge.ts             # event assistant shortlist with live availability
+    ├── pricing.ts               # dynamic pricing suggestions for owners
+    ├── onboarding.ts            # draft a listing from a rough owner note
+    ├── sentiment.ts             # review aspect scores
+    ├── trust.ts                 # contact-info filter, cancellation risk, duplicate listing flags
+    ├── photo-score.ts           # cover photo quality score (pure)
     ├── settings.ts             # platform settings (flat commission percentage)
     ├── password.ts             # scrypt hashing
     └── format.ts               # INR / date / slot formatting
@@ -835,6 +891,10 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Recurring open weekdays and full-day holds (all three slots as one group)
 - [x] Owner payout transfers through RazorpayX payouts with saved bank/UPI payout details
 - [x] Postgres database layer with migrations on start, plus the Vercel + Neon deployment path
+- [x] Semantic search over listing text and reviews, vibe filters and the event assistant
+- [x] Dynamic pricing guidance, listing drafts from a rough note and cover photo scoring
+- [x] Review aspect scores, cancellation risk and duplicate/contact flags
+- [x] Deterministic guest recommendations with a collaborative signal
 
 ---
 

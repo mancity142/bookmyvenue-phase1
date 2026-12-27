@@ -1,5 +1,6 @@
 import type { Db } from "./db";
 import { listVenues, type Venue } from "./queries";
+import { isVibe, semanticScore, vibeScore, type VibeId } from "./semantic";
 
 /**
  * Plain-English venue search for BookMyVenue.
@@ -14,6 +15,10 @@ import { listVenues, type Venue } from "./queries";
  * - occasion/concept match (for example wedding -> Banquet hall, Outdoor lawn),
  * - a venue type named in the sentence (a boost, unless the type filter is set),
  * - requested amenities,
+ * - semantic similarity to the listing text and its reviews (a local hashed
+ *   vector with related-word concepts, see `semantic.ts`),
+ * - a chosen vibe (garden, rooftop, cosy, elegant, …), both as a filter and a
+ *   ranking signal,
  * - business signals (rating, review count, only when the venue has reviews)
  *   and capacity fit.
  *
@@ -30,6 +35,8 @@ export type VenueSearchIntent = {
   amenities: string[];
   occasions: string[];
   keywords: string[];
+  /** Vibe filter chosen by the guest, if any. */
+  vibe: VibeId | null;
 };
 
 export type VenueSearchInput = {
@@ -41,6 +48,8 @@ export type VenueSearchInput = {
   maxCapacity?: number;
   maxPrice?: number;
   amenity?: string;
+  /** Vibe id from `VIBES` (garden, rooftop, cosy, …). */
+  vibe?: string;
   sort?: string;
 };
 
@@ -297,6 +306,7 @@ export function parseVenueQuery(query: string): VenueSearchIntent {
     amenities,
     occasions,
     keywords: [...new Set(keywordWords)],
+    vibe: null,
   };
 }
 
@@ -354,14 +364,20 @@ export function scoreVenue(venue: Venue, intent: VenueSearchIntent): number {
       venue.capacity <= intent.minCapacity * 1.5 ? 1 : 0.5;
   }
 
+  // Semantic match against the description, amenities, highlights and reviews.
+  const semantic = intent.query ? semanticScore(intent.query, venue) : 0;
+  const vibe = intent.vibe && isVibe(intent.vibe) ? vibeScore(venue, intent.vibe) : 0;
+
   const total =
-    lexical * 0.35 +
-    concept * 0.25 +
-    typeMatch * 0.2 +
+    lexical * 0.25 +
+    semantic * 0.16 +
+    concept * 0.2 +
+    typeMatch * 0.15 +
     amenityScore * 0.08 +
     ratingScore * 0.06 +
     popularity * 0.04 +
-    capacityFit * 0.02;
+    capacityFit * 0.03 +
+    vibe * 0.03;
 
   return Math.round(total * 1000) / 1000;
 }
@@ -371,7 +387,8 @@ export async function searchVenues(
   database?: Db,
 ): Promise<VenueSearchResult> {
   const q = input.q.trim();
-  const intent = parseVenueQuery(q);
+  const parsed = parseVenueQuery(q);
+  const intent: VenueSearchIntent = { ...parsed, vibe: isVibe(input.vibe) ? input.vibe : null };
 
   const city = input.city || intent.city;
   // Only the explicit type filter is a hard filter. A type named in the sentence
@@ -394,16 +411,33 @@ export async function searchVenues(
     database,
   );
 
-  const venues = candidates.map((venue) => ({
+  // A chosen vibe is a hard filter: the listing must show at least one cue.
+  const candidatesInVibe = intent.vibe
+    ? candidates.filter((venue) => vibeScore(venue, intent.vibe!) > 0)
+    : candidates;
+
+  const venues = candidatesInVibe.map((venue) => ({
     ...venue,
-    match_score: q ? scoreVenue(venue, intent) : 0,
+    match_score: q || intent.vibe ? scoreVenue(venue, intent) : 0,
   }));
 
-  if (!q) return { intent, venues };
+  const ratingOf = (venue: Venue) => (venue.review_count > 0 ? venue.rating ?? 0 : 0);
+
+  if (!q) {
+    if (intent.vibe) {
+      venues.sort(
+        (a, b) =>
+          b.match_score - a.match_score ||
+          ratingOf(b) - ratingOf(a) ||
+          b.review_count - a.review_count ||
+          a.id - b.id,
+      );
+    }
+    return { intent, venues };
+  }
 
   // An explicit sort order from the filter form wins; otherwise use relevance.
   if (!input.sort || input.sort === "recommended") {
-    const ratingOf = (venue: Venue) => (venue.review_count > 0 ? venue.rating ?? 0 : 0);
     venues.sort(
       (a, b) =>
         b.match_score - a.match_score ||

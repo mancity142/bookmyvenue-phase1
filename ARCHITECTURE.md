@@ -336,21 +336,114 @@ guest count, budget per slot (lakhs, crores and `k` are understood), amenities a
 "under 300 guests" sets capacity 300 and no budget. The hard filters (city, capacity minimum and maximum,
 budget, amenity) go to Postgres through `listVenues`. `maxCapacity` is an explicit filter on the
 `/venues` form, both venue APIs and `searchVenues`; a venue with capacity above it is excluded.
-Each venue read also carries `latest_review` and `latest_review_author` (the newest review
-ordered by id, both null when there are none) for the excerpt on venue cards and the owner
-studio cards, while the venue page shows a rating summary above the full reviews; the home page
-and search results, and in the owner studio. A venue type named in the sentence is a ranking
+Each venue read also carries `latest_review`, `latest_review_author` and `review_text` (the
+newest review and all review comments joined; the first two are null when there are none),
+which drive card excerpts, semantic search and the owner studio cards; the venue page shows a
+rating summary and aspect scores above the full reviews. A venue type named in the sentence is a ranking
 boost, not a hard filter; only the type filter from the form filters by type. The returned
-candidates are then scored by lexical overlap, occasion/concept match (for example wedding →
-Banquet hall, Outdoor lawn), the named type, the requested amenities, rating/review signals
-(counted only when the venue has at least one review) and capacity fit.
+candidates are then scored by lexical overlap, semantic similarity (`src/lib/semantic.ts`),
+occasion/concept match (for example wedding → Banquet hall, Outdoor lawn), the named type, the
+requested amenities, a chosen vibe, rating/review signals (counted only when the venue has at
+least one review) and capacity fit.
 `GET /api/venues/search?q=` returns the parsed intent and each venue's `match_score`; explicit
 query parameters override what was parsed. The `/venues` page uses the same function when the
-search box is filled, and an explicit sort order still wins over relevance.
+search box is filled or a vibe is chosen, and an explicit sort order still wins over relevance.
 
-The parser is deterministic TypeScript with no external AI calls, no embedding key and no new
-dependency, so it runs the same against Neon and the embedded PGlite test database. The app keeps
-its Next.js + Postgres stack: there is no second Python service, MySQL database or mobile client.
+`semantic.ts` turns text into a 64-dimension hashed vector of its words plus one dimension for
+each related-word concept (`CONCEPT_GROUPS`: "lawn", "garden", "outdoor" and "palm" share the
+garden concept; "cheap" and "affordable" share the affordable concept). Cosine similarity of the
+query vector and the listing vector is the semantic score. The listing text includes name,
+tagline, description, type, city, address, amenities, highlights and `review_text` (all review
+comments joined, read by the venue queries), so words in guest reviews also match. Vibes are
+scored from the same text against fixed cue lists: three matching cues fill a vibe to 1. A chosen
+vibe is a hard filter and a small ranking signal; the venue page shows its strongest vibes in
+**The vibe**.
+
+The parser and matcher are deterministic TypeScript with no external AI calls, no embedding key
+and no new dependency, so they run the same against Neon and the embedded PGlite test database.
+The app keeps its Next.js + Postgres stack: there is no second Python service, MySQL database or
+mobile client. Photo-based visual search (matching an inspiration photo with a multimodal
+model) is not included; vibe search works from listing text and reviews.
+
+### Similar venues and guest recommendations
+
+`src/lib/recommend.ts` powers two rows with no model call, no key and no new dependency. The same
+inputs always give the same ranking, which is what the tests pin down.
+
+- **Similarity.** `venueSimilarity(a, b)` scores six signals from 0 to 1 and adds them with fixed
+  weights: city (0.25), type (0.20), price band (0.15), capacity (0.15), amenities (0.15) and
+  the features inside the venue (0.10). Price and capacity give full marks for equal values and
+  fall to zero when one is half the other (or less). Amenities use the Jaccard overlap of the
+  amenity lists. Highlights are tokenised into words (short words, numbers and filler removed)
+  and compared as a share of the shorter list, so "Round tables for 300 guests" matches
+  "Chairs and round tables". The result is rounded to three decimals; an identical listing scores
+  1.000.
+- **Guests also liked.** `similarVenues` loads the approved listings and `rankSimilarVenues`
+  leaves out the venue itself, pending or rejected listings and anything that shares no signal,
+  then orders by similarity, rating (only when the venue has reviews), review count and id. The
+  top three appear on the venue page as `VenueCard`s.
+- **Recommended for you.** `recommendedForGuest` takes the venues of the guest's pending and
+  confirmed requests (cancelled, declined and expired requests do not count), weights each by
+  its number of request rows, and averages the similarity of every other approved venue to
+  them. Other guests who share at least one booked venue with this guest add a collaborative
+  signal: each peer's share of live bookings is weighted by overlap, and when that signal
+exists the score is 75% content and 25% collaborative. Venues the guest already asked for are
+  left out; ties use the same order as above. The guest dashboard shows the top three when the
+  list is not empty.
+
+### Event assistant, pricing and listing tools
+
+- **Event assistant** (`src/lib/concierge.ts`, `/assistant`). `planEvent` parses the guest's
+  sentence with `parseVenueQuery`, merges the explicit city, guests, budget, type and occasion,
+  and asks for the missing essentials (guests, and a city/budget/plan) instead of guessing.
+  When the plan is clear it calls `searchVenues` and, if a date is given, checks each venue's
+  open weekday, owner block and taken slots for that date. Only venues with a free slot stay,
+  each pick carries its free slots and plain reasons (capacity, city, price, matched amenities,
+  rating), and the top three are returned with a reply sentence. A date in the past or a
+  malformed date becomes a question, not a check.
+- **Dynamic pricing** (`src/lib/pricing.ts`, owner studio **Smart pricing**). `suggestPrice`
+  starts from the listed price and adds fixed factors: weekday (Friday +8%, Saturday +15%,
+  Sunday +5%), season (+10% November–February, -10% June–September monsoon), lead time (+10%
+  within 6 days, +4% within 20 days, -6% beyond 60 days), demand near the date (live bookings
+  at the venue in a ±3-day window: +12% for 6+, +6% for 3–5, +2% for 1–2, -10% for 0) and a
+  fixed auspicious wedding date list (+12%). The factor is clamped to 0.75–1.30, the price is
+  rounded to the nearest ₹500 and reasons are returned for the table. `venuePricingForecast`
+  reads live demand for the next open days. It is guidance only: bookings still charge the
+  listed price.
+- **Listing draft** (`src/lib/onboarding.ts`, add-venue form). `draftListingFromNote` extracts
+  type, city, capacity, price (₹, Rs, k, lakh-style numbers), amenities, features inside the
+  venue, name, tagline and a description (padded to the listing minimum) from a rough note. The
+  form opens with those values as editable defaults; the owner still reviews and edits every
+  field before submitting, and the listing goes through moderation as before.
+- **Cover photo score** (`src/lib/photo-score.ts`, `PhotoQualityMeter.tsx`). On file pick the
+  browser downsamples the image on a canvas, converts it to grey pixels and calls the pure
+  `scorePhoto`: resolution (1.5 MP fills it), lighting (mid-bright target), contrast (standard
+  deviation), sharpness (average absolute Laplacian) and composition (centre/outer separation),
+  weighted 15/20/20/35/10, with advice for weak areas. Unit tested with synthetic pixels.
+
+### Review aspects and trust checks
+
+- **Review aspects** (`src/lib/sentiment.ts`, venue page). Reviews are split into clauses on
+  punctuation and "but". A clause that mentions an aspect keyword (Catering, Acoustics, Staff,
+  Cleanliness, Parking, Value, Ambience, Access) votes with its positive/negative words; a word
+  after "not", "no", "never" or similar flips its sign. Score = 3 + 2 × (positive − negative) /
+  (positive + negative), clamped to 1–5 and rounded to one decimal, with the mention count.
+  Aspects appear as chips above the reviews; the guest's overall star rating is unchanged.
+- **Contact details in notes** (`src/lib/trust.ts`). `findContactInfo` detects phone numbers
+  (including +91 and spaced forms), email addresses, links, domains and UPI-style handles.
+  `createBookingRequest`, `createBookingGroup` and `POST /api/bookings` (422) refuse a note that
+  contains them with a clear message, so guests and owners keep bookings and payments on the
+  platform.
+- **Cancellation risk** (`src/lib/trust.ts`, owner studio requests). `bookingRisk` adds fixed
+  factors to a 0–100 score: event within 3 days +15, booked over 45 days ahead +10, new account
+  (<7 days) +15 or <30 days +8, each prior cancelled/expired request +12 (cap 36), no history
+  +10, each earlier live booking −5 (min −15), confirmed but deposit uncollected +15, deposit
+  paid −10, and a high-value total (≥₹1,00,000) +10. Bands: 60+ high, 30+ medium. The owner
+  studio shows medium/high risk with its reasons on pending requests.
+- **Duplicate listings** (`src/lib/trust.ts`, admin queue). A pending listing is flagged when
+  another listing has the same normalised name, a near-identical name in the same city (name
+  word overlap ≥ 0.8) or a very similar description (embedding cosine ≥ 0.9). The admin queue
+  also warns when a listing description contains contact details.
 
 ---
 
@@ -497,7 +590,7 @@ See `.env.example`.
 
 ## 10. Testing
 
-`npm test` runs 281 tests over 70 suites with the Node test runner against an in-memory Postgres
+`npm test` runs 317 tests over 81 suites with the Node test runner against an in-memory Postgres
 fixture (PGlite, `tests/support/fixture.ts`): booking rules, multi-slot grouping, slot locks (expiry,
 token ownership, partial-acquire rollback), availability cache, idempotency claims/replays/conflicts,
 geo maths and geocoding fallbacks, deposits and webhook replay, the Razorpay and Stripe adapters
@@ -523,7 +616,11 @@ email verification tokens hashed and single-use with expiry, resends rate limite
 unknown or verified emails, verification links kept out of the inbox, Google takeover of an
 unverified account removing its password and cancelling pending links, new Google accounts
 verified, one-time backfill of existing accounts, Google linking conflicts and key rotation
-refetch).
+refetch), deterministic intelligence features (semantic vectors and concepts, review text in the
+match, vibe extraction and filter, event assistant questions/shortlist/budget/availability/date
+validation, pricing factors/clamps/rounding/forecast/demand, listing drafts, review aspects and
+negation, contact detection and a refused note, cancellation risk bands and reasons, duplicate
+listing flags, cover photo scoring) and the collaborative recommendation lift.
 
 Not covered automatically: a live Redis server (the adapter is unit-tested with a stub and the
 in-memory client; point `REDIS_URL` at Redis for an integration run), the public Nominatim endpoint,

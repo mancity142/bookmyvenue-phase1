@@ -18,6 +18,37 @@ test("demo data stays on for local development and can be turned off", async () 
   assert.equal(demoSeedEnabled({ NODE_ENV: "development", SEED_DEMO_DATA: "off" }), false);
 });
 
+test("demo data feeds similar venues and guest recommendations", async () => {
+  const { openDb } = await import("../src/lib/db");
+  const { getVenueBySlug } = await import("../src/lib/queries");
+  const { recommendedForGuest, similarVenues } = await import("../src/lib/recommend");
+
+  const demo = await openDb({ memory: true, seedDemo: true });
+  try {
+    const banquet = await getVenueBySlug("the-amber-banquet", demo);
+    assert.ok(banquet);
+    const similar = await similarVenues(banquet, 3, demo);
+    assert.ok(similar.length > 0, "venue page shows guests also liked");
+    assert.ok(similar.every((venue) => venue.status === "approved" && venue.id !== banquet.id));
+    for (let index = 1; index < similar.length; index += 1) {
+      assert.ok(similar[index - 1].similarity >= similar[index].similarity);
+    }
+
+    const renter = await demo
+      .prepare("SELECT id FROM users WHERE email = 'renter@bookmyvenue.com'")
+      .get<{ id: number }>();
+    assert.ok(renter);
+    const picks = await recommendedForGuest(Number(renter.id), 3, demo);
+    assert.ok(picks.length > 0, "guest dashboard shows recommended venues");
+    assert.ok(
+      !picks.some((venue) => venue.slug === "skyline-rooftop" || venue.slug === "the-amber-banquet"),
+      "venues the guest already booked are left out",
+    );
+  } finally {
+    await demo.close();
+  }
+});
+
 test("a database opens empty and only the demo flag fills it", async () => {
   const { openDb } = await import("../src/lib/db");
   const count = async (db: Awaited<ReturnType<typeof openDb>>, table: string) =>

@@ -3,6 +3,7 @@ import VenueCard from "@/components/VenueCard";
 import { AMENITIES, VENUE_TYPES } from "@/lib/db";
 import { getCities, listVenues } from "@/lib/queries";
 import { searchVenues } from "@/lib/search";
+import { VIBES } from "@/lib/semantic";
 
 export const dynamic = "force-dynamic";
 
@@ -28,10 +29,11 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
     maxCapacity: Number(one(params.maxCapacity)) || 0,
     maxPrice: Number(one(params.price)) || 0,
     amenity: one(params.amenity),
+    vibe: one(params.vibe),
     sort: one(params.sort) || "recommended",
   };
 
-  const search = filters.q ? await searchVenues(filters) : null;
+  const search = filters.q || filters.vibe ? await searchVenues(filters) : null;
   const venues = search ? search.venues : await listVenues(filters);
   const cities = await getCities();
   const understood = search
@@ -48,6 +50,9 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
           : null,
         ...search.intent.amenities,
         ...search.intent.occasions,
+        search.intent.vibe
+          ? (VIBES.find((vibe) => vibe.id === search.intent.vibe)?.label ?? search.intent.vibe)
+          : null,
       ].filter(Boolean)
     : [];
   const hasFilters = Boolean(
@@ -57,7 +62,8 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
       filters.capacity ||
       filters.maxCapacity ||
       filters.maxPrice ||
-      filters.amenity,
+      filters.amenity ||
+      filters.vibe,
   );
 
   return (
@@ -158,6 +164,18 @@ export default async function VenuesPage({ searchParams }: { searchParams: Searc
                 {AMENITIES.map((amenity) => (
                   <option key={amenity} value={amenity}>
                     {amenity}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field">
+              <span>Vibe</span>
+              <select name="vibe" defaultValue={filters.vibe}>
+                <option value="">Any vibe</option>
+                {VIBES.map((vibe) => (
+                  <option key={vibe.id} value={vibe.id}>
+                    {vibe.label}
                   </option>
                 ))}
               </select>

@@ -9,9 +9,10 @@ import { requireUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { formatDate, formatPrice, slotLabel } from "@/lib/format";
 import { adminLedger, ledgerTotals } from "@/lib/ledger";
-import { getAdminStats, getPendingVenues } from "@/lib/queries";
+import { getAdminStats, getPendingVenues, type PendingVenue } from "@/lib/queries";
 import { commissionBps, formatCommissionPercent } from "@/lib/settings";
 import type { PayoutStatus } from "@/lib/payouts";
+import { duplicatesForVenue, findContactInfo, type DuplicateMatch } from "@/lib/trust";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +33,28 @@ function payoutLabel(status: PayoutStatus | null): string {
   return "—";
 }
 
+/** Possible duplicate or leaked contact details on a pending listing. */
+function ListingFlags({ venue, duplicates }: { venue: PendingVenue; duplicates: DuplicateMatch[] }) {
+  const contacts = findContactInfo(venue.description);
+  if (duplicates.length === 0 && contacts.length === 0) return null;
+  return (
+    <div className="small" style={{ marginTop: "0.5rem" }}>
+      {duplicates.length > 0 && (
+        <div className="alert alert--error" style={{ padding: "0.5rem 0.7rem", margin: "0 0 0.4rem" }}>
+          Possible duplicate of {duplicates.map((match) => match.name).join(", ")} (
+          {duplicates[0].reason.toLowerCase()}). Check before approving.
+        </div>
+      )}
+      {contacts.length > 0 && (
+        <div className="alert alert--error" style={{ padding: "0.5rem 0.7rem", margin: 0 }}>
+          The description contains contact details ({contacts.map((match) => match.value).join(", ")}).
+          Remove them before approving so bookings stay on the platform.
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default async function AdminPage({ searchParams }: Props) {
   const user = await requireUser("admin", "/admin");
   const query = await searchParams;
@@ -42,6 +65,10 @@ export default async function AdminPage({ searchParams }: Props) {
   const totals = await ledgerTotals(db);
   const ledger = await adminLedger(db, LEDGER_LIMIT);
   const rate = await commissionBps(db);
+  const duplicateByVenue = new Map<number, DuplicateMatch[]>();
+  for (const venue of pending) {
+    duplicateByVenue.set(venue.id, await duplicatesForVenue(db, venue, 2));
+  }
 
   return (
     <div className="wrap section">
@@ -155,6 +182,7 @@ export default async function AdminPage({ searchParams }: Props) {
                       <Link href={`/venues/${venue.slug}`} className="small" style={{ textDecoration: "underline" }}>
                         Inspect listing
                       </Link>
+                      <ListingFlags venue={venue} duplicates={duplicateByVenue.get(venue.id) ?? []} />
                     </div>
                   </div>
                   <div className="row" style={{ gap: "0.5rem" }}>

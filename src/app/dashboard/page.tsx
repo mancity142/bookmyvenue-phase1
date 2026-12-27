@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { cancelBookingAction } from "@/app/actions";
 import StatusBadge from "@/components/StatusBadge";
+import VenueCard from "@/components/VenueCard";
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatPrice, slotLabel } from "@/lib/format";
 import { getRenterBookings, groupBookings, type BookingGroup } from "@/lib/queries";
+import { recommendedForGuest } from "@/lib/recommend";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +34,7 @@ export default async function DashboardPage({ searchParams }: Props) {
   const user = await requireUser("renter", "/dashboard");
   const query = await searchParams;
   const groups = groupBookings(await getRenterBookings(user.id));
+  const recommended = await recommendedForGuest(user.id);
 
   const upcoming = groups.filter((group) => group.status === "pending" || group.status === "confirmed");
   const spent = groups
@@ -141,6 +144,29 @@ export default async function DashboardPage({ searchParams }: Props) {
             </table>
           </div>
         </div>
+      )}
+
+      {recommended.length > 0 && (
+        <section style={{ marginTop: "2.25rem" }}>
+          <div className="split" style={{ marginBottom: "1rem" }}>
+            <div>
+              <span className="eyebrow">For you</span>
+              <h2 style={{ margin: 0 }}>Recommended for you</h2>
+              <p className="small muted" style={{ margin: "0.4rem 0 0" }}>
+                Similar to the spaces you have requested — same city, type, price range and
+                facilities.
+              </p>
+            </div>
+            <Link href="/venues" className="button button--ghost button--small">
+              Browse all venues →
+            </Link>
+          </div>
+          <div className="grid grid--venues">
+            {recommended.map((venue) => (
+              <VenueCard key={venue.id} venue={venue} />
+            ))}
+          </div>
+        </section>
       )}
 
       {groups.some((group) => group.note) && (
