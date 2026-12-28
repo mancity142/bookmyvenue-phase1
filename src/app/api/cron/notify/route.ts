@@ -1,0 +1,37 @@
+import { NextResponse } from "next/server";
+import { getDb } from "@/lib/db";
+import { checkCronAuth } from "@/lib/cron-auth";
+import {
+  deliverOutbox,
+  outboxTransport,
+  pendingNotificationCount,
+} from "@/lib/notifications";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * Drains the notification outbox once, for a scheduler (Vercel Cron or any
+ * external cron). Same work as `npm run notify`; delivery uses RESEND_API_KEY +
+ * NOTIFY_EMAIL_FROM, NOTIFY_WEBHOOK_URL, WhatsApp, or the console fallback.
+ *
+ * Auth: `Authorization: Bearer <CRON_SECRET>`.
+ */
+export async function GET(request: Request) {
+  const auth = checkCronAuth(request.headers);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
+  const db = await getDb();
+  try {
+    const { transport, channel } = outboxTransport();
+    const pending = await pendingNotificationCount(db);
+    const summary = await deliverOutbox(db, { transport });
+    return NextResponse.json({ channel, pending, ...summary });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Notification delivery failed.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+export const POST = GET;

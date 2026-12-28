@@ -1,0 +1,6 @@
+{
+  "crons": [
+    { "path": "/api/cron/notify", "schedule": "0 2 * * *" },
+    { "path": "/api/cron/expire-holds", "schedule": "30 2 * * *" }
+  ]
+}
