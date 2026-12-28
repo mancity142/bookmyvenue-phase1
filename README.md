@@ -179,6 +179,7 @@ npm test            # rule tests against an in-memory Postgres (PGlite) fixture
 npm run build       # production build (type checking included)
 npm run start       # serve the production build
 npm run typecheck   # tsc --noEmit
+npm run test:e2e    # build + Playwright booking loop on a throwaway local database
 npm run notify      # flush queued notifications (cron-friendly)
 npm run payouts     # settle payouts for events that have happened
 ```
@@ -236,7 +237,7 @@ owner studio with a deposit received, the admin payment ledger, and `/api/health
 
 ## Tests
 
-`npm test` runs 317 tests in 81 suites with Node's built-in test runner (`node:test`) via `tsx`,
+`npm test` runs 321 tests in 81 suites with Node's built-in test runner (`node:test`) via `tsx`,
 against a disposable in-memory Postgres database (PGlite) built from `tests/support/fixture.ts`. The demo seed
 is not touched.
 
@@ -339,6 +340,25 @@ so there is one implementation to keep honest:
   `payout.reversed` and `payout.rejected` reopen a paid payout so the next sweep retries, a
   refunded booking's payout is cancelled instead, late events for an old transfer and manual
   settlements are ignored, and `payout.processed` marks a pending payout paid once
+
+### End-to-end test (Playwright)
+
+`npm run test:e2e` builds the app, starts it on `http://127.0.0.1:3100` against a throwaway
+PGlite database seeded with the demo accounts, and runs one browser test:
+
+1. The guest signs in, searches "banquet hall in Bengaluru for 300 guests" and opens the venue.
+2. The guest requests the morning slot; the request lands on **My bookings**.
+3. A second request for the same date and slot is rejected with "That slot was just taken".
+4. The owner sees the request (matched by note) and accepts it.
+5. The admin sets a 10% commission.
+6. The guest pays the demo deposit on the checkout page.
+7. The admin marks the queued payout paid with a transfer reference.
+8. The owner studio shows the deposit received and the payout paid.
+
+The server for the test gets `DATABASE_URL` empty plus its own `PGLITE_PATH` (`data/e2e-pgdata`),
+so it never touches the Neon database or sends real email, payments or error events. Install
+the browser once with `npx playwright install chromium`. On failure the test keeps a screenshot
+and a trace under `test-results/`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
 request and on `main`.
@@ -902,6 +922,8 @@ cron refuses to mark notifications sent when no real transport is set.
 - **Logs and health.** Unexpected API errors are logged as one JSON line (`src/lib/log.ts`) with
 credential-like fields redacted. `/api/health` checks the database and reports which integrations
 are on, by name only.
+- **Error tracking is optional.** Set `SENTRY_DSN` and logged errors are also sent as Sentry
+envelope events with no SDK. Without it, errors stay in the server log.
 
 ---
 

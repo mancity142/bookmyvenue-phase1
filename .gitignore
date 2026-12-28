@@ -15,6 +15,12 @@ data/*.db-journal
 data/*.db-wal
 data/*.db-shm
 data/pgdata/
+data/e2e-pgdata/
+
+# playwright
+test-results/
+playwright-report/
+
 
 # env
 .env
