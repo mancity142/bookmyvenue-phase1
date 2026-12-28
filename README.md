@@ -360,8 +360,9 @@ so it never touches the Neon database or sends real email, payments or error eve
 the browser once with `npx playwright install chromium`. On failure the test keeps a screenshot
 and a trace under `test-results/`.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every pull
-request and on `main`.
+GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` in the `checks`
+job, and `npm run test:e2e` in the `e2e` job (Playwright Chromium installed there, failure
+screenshots and traces uploaded as an artifact), on every pull request and on `main`.
 
 ---
 
