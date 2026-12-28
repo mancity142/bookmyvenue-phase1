@@ -1,4 +1,4 @@
-import { errorJson, json } from "@/lib/api";
+import { errorJson, json, loggedRoute } from "@/lib/api";
 import { searchVenues } from "@/lib/search";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
  * semantic similarity to the description and reviews) and the latest review
  * excerpt, and are ranked by relevance unless a `sort` is given.
  */
-export async function GET(request: Request) {
+export const GET = loggedRoute("GET /api/venues/search", async (request: Request) => {
   const params = new URL(request.url).searchParams;
   const value = (name: string) => params.get(name)?.trim() ?? "";
 
@@ -41,4 +41,4 @@ export async function GET(request: Request) {
     count: Math.min(venues.length, limit),
     venues: venues.slice(0, limit),
   });
-}
+});

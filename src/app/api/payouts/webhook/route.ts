@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { loggedRoute } from "@/lib/api";
 import { getDb } from "@/lib/db";
 import { verifyWebhookSignature } from "@/lib/payments";
 import { applyPayoutWebhook } from "@/lib/payouts";
@@ -21,7 +22,7 @@ export const dynamic = "force-dynamic";
  * - Intermediate events (`payout.initiated`, `payout.queued`, `payout.updated`, ...) are
  *   acknowledged and ignored.
  */
-export async function POST(request: Request) {
+export const POST = loggedRoute("POST /api/payouts/webhook", async (request: Request) => {
   const rawBody = await request.text();
 
   const secret = process.env.RAZORPAYX_WEBHOOK_SECRET;
@@ -55,4 +56,4 @@ export async function POST(request: Request) {
     duplicate: result.duplicate,
     outcome: result.outcome,
   });
-}
+});

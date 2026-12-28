@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { loggedRoute } from "@/lib/api";
+import { logError } from "@/lib/log";
 import { getDb } from "@/lib/db";
 import { checkCronAuth } from "@/lib/cron-auth";
 import {
@@ -18,7 +20,7 @@ export const dynamic = "force-dynamic";
  *
  * Auth: `Authorization: Bearer <CRON_SECRET>`.
  */
-export async function GET(request: Request) {
+export const GET = loggedRoute("GET /api/cron/notify", async (request: Request) => {
   const auth = checkCronAuth(request.headers);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -42,9 +44,9 @@ export async function GET(request: Request) {
     const summary = await deliverOutbox(db, { transport });
     return NextResponse.json({ channel, pending, ...summary });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Notification delivery failed.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    logError("GET /api/cron/notify", error);
+    return NextResponse.json({ error: "Notification delivery failed." }, { status: 500 });
   }
-}
+});
 
 export const POST = GET;

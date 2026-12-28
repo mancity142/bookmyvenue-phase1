@@ -1,4 +1,4 @@
-import { json } from "@/lib/api";
+import { json, loggedRoute } from "@/lib/api";
 import { haversineKm, isValidCoordinates, parseCoordinateQuery, type Coordinates } from "@/lib/geo";
 import { listVenues } from "@/lib/queries";
 
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
  * `near=12.9716,77.5946` adds `distance_km` and sorts by proximity, which is how the
  * venue cards decide what "near me" means.
  */
-export async function GET(request: Request) {
+export const GET = loggedRoute("GET /api/venues", async (request: Request) => {
   const params = new URL(request.url).searchParams;
   const value = (name: string) => params.get(name)?.trim() ?? "";
 
@@ -53,4 +53,4 @@ export async function GET(request: Request) {
   const limit = Math.min(Math.max(Number(value("limit")) || 60, 1), 60);
 
   return json({ count: Math.min(withDistance.length, limit), venues: withDistance.slice(0, limit) });
-}
+});

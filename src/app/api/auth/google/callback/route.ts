@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createSession, homeFor } from "@/lib/auth";
+import { logError } from "@/lib/log";
 import { getDb } from "@/lib/db";
 import {
   completeGoogleSignIn,
@@ -17,6 +18,18 @@ export const dynamic = "force-dynamic";
 
 /** GET /api/auth/google/callback — Google sends the browser back here with a code. */
 export async function GET(request: Request) {
+  try {
+    return await handleCallback(request);
+  } catch (error) {
+    logError("GET /api/auth/google/callback", error);
+    const origin = requestOrigin(request);
+    return NextResponse.redirect(
+      new URL(`/login?error=${encodeURIComponent("Google sign-in failed. Try again.")}`, origin),
+    );
+  }
+}
+
+async function handleCallback(request: Request) {
   const url = new URL(request.url);
   const origin = requestOrigin(request);
   const fail = (message: string) =>

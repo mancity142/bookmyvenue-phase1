@@ -9,12 +9,13 @@ import {
   requestOrigin,
   GOOGLE_STATE_COOKIE,
 } from "@/lib/google";
+import { loggedRoute } from "@/lib/api";
 import { safeNextPath } from "@/lib/rules";
 
 export const dynamic = "force-dynamic";
 
 /** GET /api/auth/google — sends the browser to Google's consent screen. */
-export async function GET(request: Request) {
+export const GET = loggedRoute("GET /api/auth/google", async (request: Request) => {
   const url = new URL(request.url);
   const origin = requestOrigin(request);
   const config = googleConfig();
@@ -40,4 +41,4 @@ export async function GET(request: Request) {
   return NextResponse.redirect(
     googleAuthUrl({ clientId: config.clientId, redirectUri: googleRedirectUri(request), state }),
   );
-}
+});
