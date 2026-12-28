@@ -1,4 +1,4 @@
-import { errorJson, json } from "@/lib/api";
+import { errorJson, json, loggedRoute } from "@/lib/api";
 import { SLOTS } from "@/lib/db";
 import { dateWeekday, isCalendarDate } from "@/lib/rules";
 import { getBlockedDate, getBookedSlots, getVenueBySlug } from "@/lib/queries";
@@ -16,7 +16,9 @@ export const dynamic = "force-dynamic";
  * Slot states for one day. Reads are cached for a few seconds because the venue page
  * and the booking form ask for the same grid; writes forget the key.
  */
-export async function GET(request: Request, context: { params: Promise<{ slug: string }> }) {
+export const GET = loggedRoute(
+  "GET /api/venues/[slug]/availability",
+  async (request: Request, context: { params: Promise<{ slug: string }> }) => {
   const { slug } = await context.params;
   const venue = await getVenueBySlug(slug);
   if (!venue || venue.status !== "approved") return errorJson("Venue not found.", 404);
@@ -62,4 +64,4 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
   );
 
   return json(payload);
-}
+});

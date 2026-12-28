@@ -106,6 +106,7 @@ server — the UI never decides permissions, and neither entry point can drift f
 | GET | `/api/bookings` | session | Guest's requests as groups; `?scope=owner` for received ones |
 | POST | `/api/bookings` | session (guest) | Multi-slot request, requires `Idempotency-Key`; `slots: ["full-day"]` holds all three slots |
 | POST | `/api/payments/checkout` | session (guest) | Opens/reuses the deposit checkout for `{ groupId }` |
+| GET | `/api/health` | public | Database check (`select 1`) and which integrations are on, by name only; `200` when healthy, `503` when the database does not answer |
 
 ```bash
 curl -X POST http://127.0.0.1:3000/api/bookings \
@@ -208,6 +209,28 @@ has something in it. These accounts do not exist in production.
 5. Still as the admin, set a commission (for example 10%) and mark the queued payout complete with
    any reference. The owner studio now shows that payout as paid, net of the commission.
 6. Try requesting the same slot twice — the second request is rejected with a clear message.
+
+### Demo script (about 5 minutes)
+
+Use this run to show the product and the server rules behind it. Open the browser and the terminal
+side by side. Start from a clean local database (`npm run dev`) so the demo accounts exist.
+
+| Time | Account | Do this | Show this |
+| --- | --- | --- | --- |
+| 0:00 | Guest `renter@bookmyvenue.com` | Open `/venues`, search "rooftop in Bangalore for 100 guests under ₹1 lakh" | Plain-English search parses the intent; results show match score |
+| 0:30 | Guest | Open a venue, pick a future date, request two slots | Live slot grid, price and deposit preview |
+| 1:00 | Guest | Submit a second request for the same date and slot | Clear rejection message for the overlap |
+| 1:30 | Owner `owner@bookmyvenue.com` | Sign in, open **Owner studio** | The new request is listed with its slots and guest count |
+| 2:00 | Owner | Accept the request | Deposit becomes due, payout is queued; request notifications are recorded |
+| 2:30 | Guest | **My bookings** → **Pay deposit** | Hosted checkout or demo settlement; deposit is now paid |
+| 3:00 | Owner | Refresh **Owner studio** | Deposit received, payout queued with commission shown |
+| 3:30 | Admin `admin@bookmyvenue.com` | Approve a listing in the moderation queue | Pending listing becomes live on `/venues` |
+| 4:00 | Admin | Set commission to 10%, mark the payout complete with a reference | Owner studio shows payout paid, net of commission |
+| 4:30 | Terminal | `curl -s http://127.0.0.1:3000/api/health` | Database `ok`, integrations listed by name |
+| 4:45 | Terminal | `npm test` | Rule tests pass in a few seconds |
+
+Screenshots to keep in the README or portfolio: the search page with results, the slot grid, the
+owner studio with a deposit received, the admin payment ledger, and `/api/health` output.
 
 ---
 
@@ -858,6 +881,30 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 
 ---
 
+## Design notes
+
+Short reasons behind choices interviewers often ask about.
+
+- **One rules layer.** `src/lib/rules.ts` holds booking, pricing and validation rules. Server
+actions, API routes and tests import the same functions, so a rule cannot drift between the UI and
+the API.
+- **Double-booking protection in depth.** A partial unique index (`bookings_live_slot`) makes two
+live requests for the same venue, date and slot impossible. Redis locks (in-memory locally) guard
+the racy path, and the booking API accepts an `Idempotency-Key` so a retry returns the original
+`201` instead of a second booking.
+- **Schema on start, no ORM.** The schema, indexes and backfills run from code when the database
+opens. This keeps local setup at zero and keeps Postgres (Neon) and embedded PGlite on the same SQL.
+- **Money states are explicit.** A deposit moves through `open`, `paid`, `refunded` and `failed`,
+and each move comes from a signed webhook or an idempotent action. Replayed events change nothing.
+- **Keys turn features on, never break the app.** Each integration (Resend email, Upstash Redis,
+S3/R2 storage, Razorpay/Stripe payments, Google sign-in, AI) has a keyless fallback. The notify
+cron refuses to mark notifications sent when no real transport is set.
+- **Logs and health.** Unexpected API errors are logged as one JSON line (`src/lib/log.ts`) with
+credential-like fields redacted. `/api/health` checks the database and reports which integrations
+are on, by name only.
+
+---
+
 ## Roadmap
 
 **Phase 1 — MVP (this repo, shipped)**
@@ -895,6 +942,7 @@ fallback; `GEOCODING_ENABLED=false` skips the network call. No key is required.
 - [x] Dynamic pricing guidance, listing drafts from a rough note and cover photo scoring
 - [x] Review aspect scores, cancellation risk and duplicate/contact flags
 - [x] Deterministic guest recommendations with a collaborative signal
+- [x] Health check endpoint and one-line JSON error logs on API routes
 
 ---
 

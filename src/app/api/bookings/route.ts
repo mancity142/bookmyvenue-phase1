@@ -1,4 +1,4 @@
-import { errorJson, json, sessionUser } from "@/lib/api";
+import { errorJson, json, loggedRoute, sessionUser } from "@/lib/api";
 import { getDb } from "@/lib/db";
 import { depositFor } from "@/lib/payments";
 import {
@@ -24,7 +24,7 @@ export const dynamic = "force-dynamic";
 const ENDPOINT = "/api/bookings";
 
 /** GET /api/bookings — the signed-in guest's requests, or an owner's received ones. */
-export async function GET(request: Request) {
+export const GET = loggedRoute("GET /api/bookings", async (request: Request) => {
   const user = await sessionUser();
   if (!user) return errorJson("Sign in to see bookings.", 401);
 
@@ -57,7 +57,7 @@ export async function GET(request: Request) {
   }));
 
   return json({ count: groups.length, groups });
-}
+});
 
 /**
  * POST /api/bookings
@@ -68,7 +68,7 @@ export async function GET(request: Request) {
  * The key is claimed before any work, so a retried request returns the original 201
  * instead of creating a second booking. A key reused with a different body is 409.
  */
-export async function POST(request: Request) {
+export const POST = loggedRoute("POST /api/bookings", async (request: Request) => {
   const user = await sessionUser();
   if (!user) return errorJson("Sign in to book a venue.", 401);
   if (user.role !== "renter") return errorJson("Only guest accounts can book a venue.", 403);
@@ -177,4 +177,4 @@ export async function POST(request: Request) {
     await releaseIdempotencyKey(db, { key, userId: user.id });
     throw error;
   }
-}
+});

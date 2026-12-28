@@ -1,4 +1,4 @@
-import { errorJson, json, sessionUser } from "@/lib/api";
+import { errorJson, json, loggedRoute, sessionUser } from "@/lib/api";
 import { createDepositCheckout } from "@/lib/checkout";
 import { getDb } from "@/lib/db";
 import { ensureRazorpayOrder } from "@/lib/razorpay";
@@ -18,7 +18,7 @@ type Payload = { groupId?: unknown };
  * again returns the same reference, so a refresh or a retried fetch never opens a
  * second deposit.
  */
-export async function POST(request: Request) {
+export const POST = loggedRoute("POST /api/payments/checkout", async (request: Request) => {
   const user = await sessionUser();
   if (!user) return errorJson("Sign in to pay a deposit.", 401);
   if (user.role !== "renter") return errorJson("Only guest accounts can pay a deposit.", 403);
@@ -60,4 +60,4 @@ export async function POST(request: Request) {
   }
 
   return json({ deposit }, 200);
-}
+});

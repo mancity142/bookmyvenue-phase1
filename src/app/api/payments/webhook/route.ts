@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { loggedRoute } from "@/lib/api";
 import { getDb } from "@/lib/db";
 import {
   handleWebhookEvent,
@@ -41,7 +42,7 @@ type Payload = { type?: string; reference?: string };
  * Both are idempotent: replaying an event that is already applied returns
  * `duplicate: true` and changes nothing.
  */
-export async function POST(request: Request) {
+export const POST = loggedRoute("POST /api/payments/webhook", async (request: Request) => {
   const rawBody = await request.text();
 
   const razorpaySignature = request.headers.get(RAZORPAY_WEBHOOK_HEADER);
@@ -142,4 +143,4 @@ export async function POST(request: Request) {
   }
 
   return NextResponse.json({ received: true, duplicate: result.value.duplicate });
-}
+});
