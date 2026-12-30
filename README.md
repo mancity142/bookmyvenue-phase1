@@ -230,8 +230,42 @@ side by side. Start from a clean local database (`npm run dev`) so the demo acco
 | 4:30 | Terminal | `curl -s http://127.0.0.1:3000/api/health` | Database `ok`, integrations listed by name |
 | 4:45 | Terminal | `npm test` | Rule tests pass in a few seconds |
 
-Screenshots to keep in the README or portfolio: the search page with results, the slot grid, the
-owner studio with a deposit received, the admin payment ledger, and `/api/health` output.
+Screenshots of this run are in [Screenshots](#screenshots) below.
+
+---
+
+## Screenshots
+
+Real screenshots of the app running on a local production build (`npm run screenshots`), against
+the demo seed in a throwaway database. The script drives the full booking loop in a browser, so
+the owner studio and admin ledger show a paid deposit and a settled payout.
+
+**Search results** — plain-English query parsed for city, type and guest count; results show the
+match score.
+
+![Search results for "banquet hall in Bengaluru for 300 guests"](docs/screenshots/search-results.png)
+
+**Slot grid and booking form** — the venue page sidebar with the three slots, full-day option,
+guest count and note.
+
+![Slot grid and booking form on The Amber Banquet venue page](docs/screenshots/slot-grid.png)
+
+**Owner studio** — confirmed bookings after the guest paid the 25% deposit; the payout shows as
+paid out.
+
+![Owner studio confirmed bookings showing a deposit received and payout paid out](docs/screenshots/owner-studio.png)
+
+**Admin payment ledger** — every booking with its deposit, commission split, payout state and
+transfer reference.
+
+![Admin payments and payouts ledger](docs/screenshots/admin-ledger.png)
+
+**`/api/health` output** — database check and the integration names that are switched on.
+
+![Response from GET /api/health](docs/screenshots/health.png)
+
+Regenerate them with `npm run screenshots` (reset the throwaway database, build, run the browser
+script).
 
 ---
 
